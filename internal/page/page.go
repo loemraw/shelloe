@@ -133,10 +133,6 @@ func Handler(dir string, config Config, font Font) (http.Handler, error) {
 		return nil, err
 	}
 
-	if config.Keys == nil {
-		// The page reads [] as no key to log in with; a nil slice would be null.
-		config.Keys = []string{}
-	}
 	encoded, err := json.Marshal(servedConfig{Config: config, Font: faces})
 	if err != nil {
 		return nil, fmt.Errorf("page: %w", err)
@@ -145,8 +141,11 @@ func Handler(dir string, config Config, font Font) (http.Handler, error) {
 }
 
 // checkKeys returns an error that says what's wrong with keys, or nil if
-// they are different security keys for one site, or none.
+// they are one or more different security keys for one site.
 func checkKeys(keys []string) error {
+	if len(keys) == 0 {
+		return errors.New("page: no key can log in: give at least one")
+	}
 	parsed := make([]*securitykey.Key, len(keys))
 	for i, line := range keys {
 		key, err := securitykey.ParseKey([]byte(line))

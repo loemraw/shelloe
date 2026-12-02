@@ -288,7 +288,6 @@ type pageOptions struct {
 	untouched    bool          // the security key waits for a touch, until setPresence(true)
 	initScript   string        // runs in the page before its own scripts, after recordErrors
 	keys         []string      // the configured keys, authorized_keys lines; the security key's own key alone if empty
-	noKeys       bool          // configure no keys at all
 	font         page.Font     // the terminal's font
 	fontsHeld    chan struct{} // the font's files arrive only once this is closed, or the test has ended
 	heldFont     string        // with fontsHeld, the one font URL path to hold, like /fonts/<hex>.ttf; "" holds them all
@@ -312,7 +311,7 @@ func openPageWith(t *testing.T, key *securitykeytest.Authenticator, serverAddr s
 		dir = builtPage(t)
 	}
 	keys := options.keys
-	if len(keys) == 0 && !options.noKeys {
+	if len(keys) == 0 {
 		keys = []string{string(key.AuthorizedKey(keyType, ""))}
 	}
 	pageHandler, err := page.Handler(dir, page.Config{
@@ -1763,26 +1762,6 @@ func TestPageSaysWhichSignalEndedTheSession(t *testing.T) {
 	server.nextSession(t).ExitSignal("TERM")
 	if _, button := p.waitForOverlay("The session ended: signal TERM."); !button {
 		t.Error("the Reconnect button is hidden after the session ended")
-	}
-}
-
-func TestPageSaysWhenNoKeyCanLogIn(t *testing.T) {
-	key := newKey(t)
-	server := startFakeServer(t)
-	p := openPageWith(t, key, server.addr, server.hostKey, pageOptions{noKeys: true})
-
-	const want = "No security key can log in here yet. Make one at new-key.html, and give its line to the server with -key."
-	if message, _ := p.waitForOverlay("No security key"); message != want {
-		t.Errorf("the overlay says %q, want %q", message, want)
-	}
-	if got := p.relayRequests.Load(); got != 0 {
-		t.Errorf("the page made %d requests for /ws, want none", got)
-	}
-	if got := server.connections(); got != 0 {
-		t.Errorf("the server accepted %d connections, want none", got)
-	}
-	if got := p.signatures(); got != 0 {
-		t.Errorf("the security key made %d signatures, want none", got)
 	}
 }
 

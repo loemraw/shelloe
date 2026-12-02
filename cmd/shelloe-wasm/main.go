@@ -99,10 +99,6 @@ func (c *client) run(url string, config js.Value, preferredKey string, cols, row
 		c.end("The page's configuration is invalid: " + err.Error())
 		return
 	}
-	if len(cfg.Keys) == 0 {
-		c.end("No security key can log in here yet. Make one at new-key.html, and give its line to the server with -key.")
-		return
-	}
 
 	// Cancelling ctx aborts any WebAuthn request in flight.
 	ctx, cancel := context.WithCancel(context.Background())

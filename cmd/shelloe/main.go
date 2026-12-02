@@ -20,7 +20,7 @@ func main() {
 	origin := flag.String("origin", "", "the web page's origin, like https://shell.example.com; WebSocket connections from any other origin are refused")
 	web := flag.String("web", "", "directory of the web page's files")
 	user := flag.String("user", "", "the user to log in as on the SSH server")
-	keyFile := flag.String("key", "", "file holding the security keys' public keys: one authorized_keys line each, all made for the page's site; blank lines and lines starting with # are skipped; without it, the page has no key to log in with and says so")
+	keyFile := flag.String("key", "", "file holding the security keys' public keys: one authorized_keys line each, all made for the page's site; blank lines and lines starting with # are skipped")
 	hostKeyFile := flag.String("host-key", "", "file holding the SSH server's public host key, like /etc/ssh/ssh_host_ed25519_key.pub")
 	command := flag.String("command", "", "command to run instead of the login shell")
 	fontFile := flag.String("font", "", "font file for the terminal's text: WOFF2, WOFF, TrueType or OpenType; the system's monospace font if unset")
@@ -30,20 +30,16 @@ func main() {
 	localhostURL := flag.String("localhost-url", "", "URL where the browser reaches the SSH server's localhost ports, with {port} for the port, like https://dev-{port}.example.com; links to localhost open there instead")
 	flag.Parse()
 
-	if *target == "" || *origin == "" || *web == "" || *user == "" || *hostKeyFile == "" {
-		fmt.Fprintln(os.Stderr, "shelloe: -target, -origin, -web, -user and -host-key are required")
+	if *target == "" || *origin == "" || *web == "" || *user == "" || *keyFile == "" || *hostKeyFile == "" {
+		fmt.Fprintln(os.Stderr, "shelloe: -target, -origin, -web, -user, -key and -host-key are required")
 		flag.Usage()
 		os.Exit(2)
 	}
 
-	var keys []string
-	if *keyFile != "" {
-		data, err := os.ReadFile(*keyFile)
-		if err != nil {
-			fmt.Fprintf(os.Stderr, "shelloe: %v\n", err)
-			os.Exit(2)
-		}
-		keys = keyLines(data)
+	keyData, err := os.ReadFile(*keyFile)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "shelloe: %v\n", err)
+		os.Exit(2)
 	}
 	hostKey, err := os.ReadFile(*hostKeyFile)
 	if err != nil {
@@ -59,7 +55,7 @@ func main() {
 
 	pageHandler, err := page.Handler(*web, page.Config{
 		User:         *user,
-		Keys:         keys,
+		Keys:         keyLines(keyData),
 		HostKey:      strings.TrimSpace(string(hostKey)),
 		Command:      *command,
 		LocalhostURL: *localhostURL,
