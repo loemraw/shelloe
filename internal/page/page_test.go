@@ -316,6 +316,8 @@ func TestHandlerRefusesBadArguments(t *testing.T) {
 		{"directory without an index.html", writeFiles(t, map[string]string{"main.mjs": "x"}), func(*page.Config) {}, "has no index.html"},
 		{"directory that doesn't exist", filepath.Join(t.TempDir(), "missing"), func(*page.Config) {}, "no such file or directory"},
 		{"empty user", goodDir, func(c *page.Config) { c.User = "" }, "page: the user is empty"},
+		{"no keys", goodDir, func(c *page.Config) { c.Keys = nil }, "page: no key can log in"},
+		{"an empty list of keys", goodDir, func(c *page.Config) { c.Keys = []string{} }, "page: no key can log in"},
 		{"key that isn't a security key", goodDir, func(c *page.Config) { c.Keys = []string{edKey} }, "page: key 1: securitykey: "},
 		{"second key that isn't a key", goodDir, func(c *page.Config) { c.Keys = []string{key, "not a key"} }, "page: key 2: securitykey: "},
 		{"the same key twice", goodDir, func(c *page.Config) { c.Keys = []string{key, keyWithAComment} }, "page: keys 1 and 2 are the same key"},
@@ -344,36 +346,6 @@ func TestHandlerRefusesBadArguments(t *testing.T) {
 			t.Errorf("Handler returned %v", err)
 		}
 	})
-}
-
-func TestConfigHasAnEmptyListOfKeysWithoutKeys(t *testing.T) {
-	for _, test := range []struct {
-		name string
-		keys []string
-	}{
-		{"nil", nil},
-		{"empty", []string{}},
-	} {
-		t.Run(test.name, func(t *testing.T) {
-			config := validConfig(t)
-			config.Keys = test.keys
-			handler, err := page.Handler(writeFiles(t, files), config, page.Font{})
-			if err != nil {
-				t.Fatalf("Handler refused a config without keys: %v", err)
-			}
-			server := httptest.NewServer(handler)
-			t.Cleanup(server.Close)
-
-			_, body := get(t, server, "GET", "/config.json", nil)
-			var fields map[string]json.RawMessage
-			if err := json.Unmarshal(body, &fields); err != nil {
-				t.Fatal(err)
-			}
-			if got, ok := fields["keys"]; !ok || string(got) != "[]" {
-				t.Errorf("config.json's keys are %s, want []", got)
-			}
-		})
-	}
 }
 
 func TestConfigHasTheLocalhostURLOnlyWhenItIsSet(t *testing.T) {
