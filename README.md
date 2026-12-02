@@ -27,6 +27,12 @@ The page must be served from the security key's site (its rpID), over HTTPS or o
 
 Run the tests with `go test ./...`. Tests that need sshd or Chrome skip unless `SHELLOE_SSHD` (an sshd binary) and `SHELLOE_CHROME` (a Chrome binary) are set. The browser tests need xterm.js fetched first.
 
+## Making a key
+
+Open `/new-key.html` on the page's site and select "Make a key". The page shows the key as an authorized_keys line, for the file given to `-key` and for the SSH server's authorized_keys.
+
+The key is the security key's own, made for that site and kept on it, so a browser finds it at login with nothing set up. Each press makes another key, named with the time it was made; a security key that holds two for the site makes the browser ask which one at login.
+
 ## With Nix
 
 The flake's package holds the server, and the page with the client and xterm.js in `share/shelloe/web`. Building it runs the tests that need neither sshd nor Chrome.

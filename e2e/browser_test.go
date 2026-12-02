@@ -2,7 +2,9 @@ package e2e_test
 
 import (
 	"bytes"
+	"cmp"
 	"context"
+	"crypto/ecdsa"
 	"crypto/ed25519"
 	"crypto/rand"
 	"crypto/sha256"
@@ -27,6 +29,7 @@ import (
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/input"
 	cdppage "github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/webauthn"
@@ -40,6 +43,7 @@ import (
 	"github.com/loemraw/shelloe/internal/flowcontrol"
 	"github.com/loemraw/shelloe/internal/page"
 	"github.com/loemraw/shelloe/internal/relay"
+	"github.com/loemraw/shelloe/internal/securitykey"
 	"github.com/loemraw/shelloe/internal/securitykey/securitykeytest"
 	"github.com/loemraw/shelloe/internal/sshdtest"
 )
@@ -228,15 +232,21 @@ func stopBrowser() {
 // unless SHELLOE_CHROME is set, and fails it if the page didn't build.
 func newKey(t *testing.T) *securitykeytest.Authenticator {
 	t.Helper()
-	if os.Getenv("SHELLOE_CHROME") == "" {
-		t.Skip("set SHELLOE_CHROME to a Chrome binary to run this test")
-	}
-	builtPage(t)
+	needBrowser(t)
 	key, err := securitykeytest.New(rpID, "http://localhost")
 	if err != nil {
 		t.Fatalf("securitykeytest.New: %v", err)
 	}
 	return key
+}
+
+// needBrowser skips the test unless SHELLOE_CHROME is set, and fails it if the page didn't build.
+func needBrowser(t *testing.T) {
+	t.Helper()
+	if os.Getenv("SHELLOE_CHROME") == "" {
+		t.Skip("set SHELLOE_CHROME to a Chrome binary to run this test")
+	}
+	builtPage(t)
 }
 
 // recordErrors runs in the page before its own scripts. Go's wasm_exec.js
@@ -289,6 +299,10 @@ type pageOptions struct {
 	fontsHeld    chan struct{} // the font's files arrive only once this is closed, or the test has ended
 	heldFont     string        // with fontsHeld, the one font URL path to hold, like /fonts/<hex>.ttf; "" holds them all
 	localhostURL string        // where links to the SSH server's localhost open, with {port} for the port
+	path         string        // the page to open, "/" if empty
+	configured   string        // the authorized_keys line the page is configured with, instead of the key's
+	empty        bool          // the virtual authenticator holds no credential
+	held         *credential   // the credential the virtual authenticator holds instead of the key's
 }
 
 func openPageWith(t *testing.T, key *securitykeytest.Authenticator, serverAddr string, hostKey ssh.PublicKey, options pageOptions) *testPage {
@@ -309,7 +323,7 @@ func openPageWith(t *testing.T, key *securitykeytest.Authenticator, serverAddr s
 	}
 	pageHandler, err := page.Handler(dir, page.Config{
 		User:         osUser.Username,
-		Key:          string(key.AuthorizedKey(keyType, "")),
+		Key:          cmp.Or(options.configured, string(key.AuthorizedKey(keyType, ""))),
 		HostKey:      string(ssh.MarshalAuthorizedKey(hostKey)),
 		LocalhostURL: options.localhostURL,
 	}, options.font)
@@ -369,23 +383,26 @@ func openPageWith(t *testing.T, key *securitykeytest.Authenticator, serverAddr s
 		t.Fatalf("WebAuthn.addVirtualAuthenticator: %v", err)
 	}
 	p.authenticator = added.AuthenticatorID
-	privateKey, err := x509.MarshalPKCS8PrivateKey(key.PrivateKey())
-	if err != nil {
-		t.Fatal(err)
-	}
-	p.credentialID = randomBytes(t, 16)
-	_, err = chromedp.Call(ctx, addCredential, addCredentialParams{
-		AuthenticatorID: p.authenticator,
-		Credential: credential{
-			CredentialID:         p.credentialID,
-			IsResidentCredential: true,
-			RpID:                 rpID,
-			PrivateKey:           privateKey,
-			UserHandle:           randomBytes(t, 16),
-		},
-	})
-	if err != nil {
-		t.Fatalf("WebAuthn.addCredential: %v", err)
+	if !options.empty {
+		held := options.held
+		if held == nil {
+			privateKey, err := x509.MarshalPKCS8PrivateKey(key.PrivateKey())
+			if err != nil {
+				t.Fatal(err)
+			}
+			held = &credential{
+				CredentialID:         randomBytes(t, 16),
+				IsResidentCredential: true,
+				RpID:                 rpID,
+				PrivateKey:           privateKey,
+				UserHandle:           randomBytes(t, 16),
+			}
+		}
+		p.credentialID = held.CredentialID
+		_, err = chromedp.Call(ctx, addCredential, addCredentialParams{AuthenticatorID: p.authenticator, Credential: *held})
+		if err != nil {
+			t.Fatalf("WebAuthn.addCredential: %v", err)
+		}
 	}
 
 	for _, script := range []string{recordErrors, options.initScript} {
@@ -405,7 +422,7 @@ func openPageWith(t *testing.T, key *securitykeytest.Authenticator, serverAddr s
 			t.Errorf("the page logged errors:\n%s", strings.Join(logged, "\n"))
 		}
 	})
-	if err := chromedp.Do(ctx, chromedp.Navigate(origin+"/")); err != nil {
+	if err := chromedp.Do(ctx, chromedp.Navigate(origin+cmp.Or(options.path, "/"))); err != nil {
 		t.Fatalf("opening %s: %v", origin, err)
 	}
 	return p
@@ -1928,5 +1945,330 @@ func TestPageUsesTheSystemFontWhenTheFontIsBroken(t *testing.T) {
 	warnings := evaluate[[]string](p, `window.__fontWarnings`)
 	if len(warnings) != 1 || !strings.Contains(warnings[0], "Couldn't load the font") {
 		t.Errorf("the page warned %q, want one warning that it couldn't load the font", warnings)
+	}
+}
+
+// openNewKeyPage opens the page that makes a key, in a tab whose virtual
+// authenticator holds no credential.
+func openNewKeyPage(t *testing.T, options pageOptions) *testPage {
+	t.Helper()
+	key := newKey(t)
+	server := startFakeServer(t)
+	options.path = "/new-key.html"
+	options.empty = options.held == nil
+	return openPageWith(t, key, server.addr, server.hostKey, options)
+}
+
+// makeKey presses Make a key and waits until the page shows a key, which it returns.
+func (p *testPage) makeKey() string {
+	p.t.Helper()
+	p.do("clicking Make a key", chromedp.Click(chromedp.ID("make")))
+	var line string
+	if !poll(func() bool {
+		line = evaluate[string](p, `document.getElementById("line").hidden ? "" : document.getElementById("line").textContent`)
+		return line != ""
+	}) {
+		p.t.Fatalf("the page showed no key within %v; it says %q", timeout, p.newKeyMessage())
+	}
+	return line
+}
+
+// newKeyMessage returns the new-key page's message.
+func (p *testPage) newKeyMessage() string {
+	p.t.Helper()
+	return evaluate[string](p, `document.getElementById("message").textContent`)
+}
+
+// credentials returns the credentials the virtual authenticator holds.
+func (p *testPage) credentials() []*webauthn.Credential {
+	p.t.Helper()
+	result, err := chromedp.Call(p.ctx, webauthn.GetCredentials, webauthn.GetCredentialsParams{AuthenticatorID: p.authenticator})
+	if err != nil {
+		p.t.Fatalf("WebAuthn.getCredentials: %v", err)
+	}
+	return result.Credentials
+}
+
+func TestNewKeyPageMakesAKeyForTheSite(t *testing.T) {
+	p := openNewKeyPage(t, pageOptions{})
+	line := p.makeKey()
+
+	key, err := securitykey.ParseKey([]byte(line))
+	if err != nil {
+		t.Fatalf("the page's line %q doesn't parse: %v", line, err)
+	}
+	if key.RPID() != rpID {
+		t.Errorf("the key's site is %q, want %q", key.RPID(), rpID)
+	}
+	if message := p.newKeyMessage(); message != "" {
+		t.Errorf("the page says %q beside the key, want nothing", message)
+	}
+	if copyHidden := evaluate[bool](p, `document.getElementById("copy").hidden`); copyHidden {
+		t.Error("the Copy button is hidden beside the key")
+	}
+	if disabled := evaluate[bool](p, `document.getElementById("make").disabled`); disabled {
+		t.Error("the Make a key button is disabled after the key was made")
+	}
+
+	held := p.credentials()
+	if len(held) != 1 {
+		t.Fatalf("the security key holds %d credentials, want 1", len(held))
+	}
+	if !held[0].IsResidentCredential || held[0].RpID != rpID {
+		t.Errorf("the credential is resident: %v, for %q; want resident, for %q", held[0].IsResidentCredential, held[0].RpID, rpID)
+	}
+	parsed, err := x509.ParsePKCS8PrivateKey(held[0].PrivateKey)
+	if err != nil {
+		t.Fatalf("parsing the credential's private key: %v", err)
+	}
+	wantPoint, err := parsed.(*ecdsa.PrivateKey).PublicKey.Bytes()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var fields struct {
+		Type, Curve string
+		Point       []byte
+		Application string
+	}
+	if err := ssh.Unmarshal(key.PublicKey().Marshal(), &fields); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(fields.Point, wantPoint) {
+		t.Errorf("the line's key is %x, but the credential's is %x", fields.Point, wantPoint)
+	}
+}
+
+func TestNewKeyPageMakesAKeyTheShellSignsWith(t *testing.T) {
+	made := openNewKeyPage(t, pageOptions{})
+	line := made.makeKey()
+	held := made.credentials()
+	if len(held) != 1 {
+		t.Fatalf("the security key holds %d credentials, want 1", len(held))
+	}
+
+	// The shell is another tab, with its own virtual authenticator, so it gets a copy of the credential.
+	server := startKeyAskingServer(t)
+	p := openPageWith(t, newKey(t), server.addr, server.hostKey, pageOptions{
+		configured: line,
+		held: &credential{
+			CredentialID:         held[0].CredentialID,
+			IsResidentCredential: held[0].IsResidentCredential,
+			RpID:                 held[0].RpID,
+			PrivateKey:           held[0].PrivateKey,
+			UserHandle:           held[0].UserHandle,
+		},
+	})
+
+	// The fake server can't verify the signature, so the login fails after it.
+	message, _ := p.waitForOverlay("Couldn't log in:")
+	if server.keyQueries.Load() == 0 {
+		t.Error("the shell didn't offer the key to the server")
+	}
+	if got := p.signatures(); got != 1 {
+		t.Errorf("the security key made %d signatures, want 1", got)
+	}
+	if strings.Contains(message, "different key") {
+		t.Errorf("the overlay says %q: the security key signed with another key than the made one", message)
+	}
+}
+
+func TestNewKeyPageSaysWhenTheSecurityKeyMakesNoKey(t *testing.T) {
+	p := openNewKeyPage(t, pageOptions{
+		initScript: `CredentialsContainer.prototype.create = () => Promise.reject(new DOMException("denied", "NotAllowedError"));`,
+	})
+	p.do("clicking Make a key", chromedp.Click(chromedp.ID("make")))
+
+	var message string
+	if !poll(func() bool {
+		message = p.newKeyMessage()
+		return strings.HasPrefix(message, "The security key made no key: ")
+	}) {
+		t.Fatalf("the page didn't say that the security key made no key within %v; it says %q", timeout, message)
+	}
+	if disabled := evaluate[bool](p, `document.getElementById("make").disabled`); disabled {
+		t.Error("the Make a key button is disabled after the key failed")
+	}
+	if hidden := evaluate[bool](p, `document.getElementById("line").hidden`); !hidden {
+		t.Error("the page shows a key though none was made")
+	}
+}
+
+// openNewKeyPageWithWrappedCreate opens the page that makes a key, with
+// create's result changed by wrap, a JavaScript expression of credential.
+func openNewKeyPageWithWrappedCreate(t *testing.T, wrap string) *testPage {
+	t.Helper()
+	return openNewKeyPage(t, pageOptions{initScript: `
+		const create = CredentialsContainer.prototype.create;
+		CredentialsContainer.prototype.create = async function (options) {
+			const credential = await create.call(this, options);
+			` + wrap + `
+			return credential;
+		};`})
+}
+
+// waitForNewKeyMessage waits until the page's message starts with prefix, and returns it.
+func (p *testPage) waitForNewKeyMessage(prefix string) string {
+	p.t.Helper()
+	var message string
+	if !poll(func() bool {
+		message = p.newKeyMessage()
+		return strings.HasPrefix(message, prefix)
+	}) {
+		p.t.Fatalf("the page didn't say %q… within %v; it says %q", prefix, timeout, message)
+	}
+	return message
+}
+
+// checkNewKeyPageShowsNoKey checks that the page shows no line and that its button is enabled.
+func (p *testPage) checkNewKeyPageShowsNoKey() {
+	p.t.Helper()
+	if hidden := evaluate[bool](p, `document.getElementById("line").hidden`); !hidden {
+		p.t.Error("the page shows a key though none was made")
+	}
+	if disabled := evaluate[bool](p, `document.getElementById("make").disabled`); disabled {
+		p.t.Error("the Make a key button is disabled after the key failed")
+	}
+}
+
+func TestNewKeyPageKeepsTheKeysTheSecurityKeyHolds(t *testing.T) {
+	privateKey, err := x509.MarshalPKCS8PrivateKey(newKey(t).PrivateKey())
+	if err != nil {
+		t.Fatal(err)
+	}
+	existing := credential{
+		CredentialID:         randomBytes(t, 16),
+		IsResidentCredential: true,
+		RpID:                 rpID,
+		PrivateKey:           privateKey,
+		UserHandle:           randomBytes(t, 16),
+	}
+	p := openNewKeyPage(t, pageOptions{held: &existing})
+
+	for made := 2; made <= 3; made++ {
+		p.do("clicking Make a key", chromedp.Click(chromedp.ID("make")))
+		if !poll(func() bool {
+			return len(p.credentials()) == made && !evaluate[bool](p, `document.getElementById("make").disabled`)
+		}) {
+			t.Fatalf("the security key didn't hold %d credentials within %v; the page says %q", made, timeout, p.newKeyMessage())
+		}
+	}
+
+	held := p.credentials()
+	var first *webauthn.Credential
+	handles := map[string]bool{}
+	for _, c := range held {
+		handles[string(c.UserHandle)] = true
+		if bytes.Equal(c.CredentialID, existing.CredentialID) {
+			first = c
+		}
+	}
+	if first == nil || !bytes.Equal(first.PrivateKey, existing.PrivateKey) {
+		t.Error("the credential the security key held before was lost or changed")
+	}
+	if len(handles) != 3 {
+		t.Errorf("the three credentials have %d different user handles, want 3", len(handles))
+	}
+}
+
+func TestNewKeyPageNamesEachKeyWithTheTimeItWasMade(t *testing.T) {
+	// UTC+14, so that a name made in UTC is visibly wrong.
+	const zone = "Pacific/Kiritimati"
+	location, err := time.LoadLocation(zone)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := openNewKeyPage(t, pageOptions{})
+	if _, err := chromedp.Call(p.ctx, emulation.SetTimezoneOverride, emulation.SetTimezoneOverrideParams{TimezoneID: zone}); err != nil {
+		t.Fatalf("Emulation.setTimezoneOverride: %v", err)
+	}
+
+	var names []string
+	// press presses Make a key, waits for the next credential, and checks its
+	// name is the local time of some second between the press and the credential's arrival.
+	press := func() {
+		t.Helper()
+		before := time.Now().In(location).Truncate(time.Second)
+		p.do("clicking Make a key", chromedp.Click(chromedp.ID("make")))
+		if !poll(func() bool { return len(p.credentials()) == len(names)+1 }) {
+			t.Fatalf("the security key didn't hold %d credentials within %v; the page says %q", len(names)+1, timeout, p.newKeyMessage())
+		}
+		after := time.Now().In(location)
+		var made *webauthn.Credential
+		for _, c := range p.credentials() {
+			if !slices.Contains(names, c.UserName) {
+				made = c
+			}
+		}
+		if made == nil {
+			t.Fatal("the new credential has the name of an earlier one")
+		}
+		names = append(names, made.UserName)
+		if made.UserDisplayName != made.UserName {
+			t.Errorf("the credential's display name is %q, want its name %q", made.UserDisplayName, made.UserName)
+		}
+		for second := before; !second.After(after); second = second.Add(time.Second) {
+			if made.UserName == "shelloe, made "+second.Format("2006-01-02 15:04:05") {
+				return
+			}
+		}
+		t.Errorf("the credential is named %q, want the time of a second between %v and %v", made.UserName, before, after)
+	}
+
+	press()
+	time.Sleep(time.Until(time.Now().Truncate(time.Second).Add(time.Second + 50*time.Millisecond)))
+	if !poll(func() bool { return !evaluate[bool](p, `document.getElementById("make").disabled`) }) {
+		t.Fatal("the Make a key button stayed disabled")
+	}
+	press()
+}
+
+func TestNewKeyPageRefusesAKeyTheSecurityKeyDidntKeep(t *testing.T) {
+	p := openNewKeyPageWithWrappedCreate(t, `credential.getClientExtensionResults = () => ({credProps: {rk: false}});`)
+	p.do("clicking Make a key", chromedp.Click(chromedp.ID("make")))
+
+	p.waitForNewKeyMessage("The security key didn't keep the key")
+	p.checkNewKeyPageShowsNoKey()
+}
+
+func TestNewKeyPageRefusesAKeyOfAnotherKind(t *testing.T) {
+	p := openNewKeyPageWithWrappedCreate(t, `credential.response.getPublicKeyAlgorithm = () => -8;`)
+	p.do("clicking Make a key", chromedp.Click(chromedp.ID("make")))
+
+	p.waitForNewKeyMessage("The security key made a key of another kind")
+	p.checkNewKeyPageShowsNoKey()
+}
+
+func TestNewKeyPageSaysWhenTheBrowserCantUseASecurityKey(t *testing.T) {
+	p := openNewKeyPage(t, pageOptions{
+		initScript: `Object.defineProperty(Navigator.prototype, "credentials", {get: () => undefined});`,
+	})
+	p.do("clicking Make a key", chromedp.Click(chromedp.ID("make")))
+
+	got := p.waitForNewKeyMessage("The browser offers no security key here")
+	if want := "The browser offers no security key here: serve the page over HTTPS or from localhost."; got != want {
+		t.Errorf("the page says %q, want %q", got, want)
+	}
+	p.checkNewKeyPageShowsNoKey()
+}
+
+func TestNewKeyPageSaysWhyItCouldntMakeTheKey(t *testing.T) {
+	p := openNewKeyPageWithWrappedCreate(t, `credential.response.getPublicKey = () => { throw new Error("no public key"); };`)
+	p.do("clicking Make a key", chromedp.Click(chromedp.ID("make")))
+
+	p.waitForNewKeyMessage("Couldn't make the key: ")
+	p.checkNewKeyPageShowsNoKey()
+}
+
+func TestNewKeyPageCopiesTheLine(t *testing.T) {
+	p := openNewKeyPage(t, pageOptions{initScript: recordCopies})
+	line := p.makeKey()
+	p.do("clicking Copy", chromedp.Click(chromedp.ID("copy")))
+
+	copied := func() []string { return evaluate[[]string](p, `window.__copied`) }
+	if !poll(func() bool { return len(copied()) > 0 }) {
+		t.Fatalf("the page copied nothing within %v", timeout)
+	}
+	if got, want := copied(), []string{line}; !slices.Equal(got, want) {
+		t.Errorf("the page copied %q, want %q", got, want)
 	}
 }

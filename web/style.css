@@ -41,3 +41,16 @@ body {
   font: inherit;
   pointer-events: auto;
 }
+
+body.new-key {
+  box-sizing: border-box;
+  overflow: auto;
+  padding: 1rem;
+  color: #eee;
+  font: 15px/1.4 system-ui, sans-serif;
+}
+
+#line {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
