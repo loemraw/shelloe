@@ -23,6 +23,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -268,6 +269,7 @@ type testPage struct {
 	ctx           context.Context
 	authenticator webauthn.AuthenticatorID
 	credentialID  []byte
+	relayRequests *atomic.Int32 // how many requests for /ws the page's server has had
 }
 
 // openPage serves the page, with its relay to the SSH server at serverAddr,
@@ -285,6 +287,8 @@ type pageOptions struct {
 	noRelay      bool          // serve no /ws
 	untouched    bool          // the security key waits for a touch, until setPresence(true)
 	initScript   string        // runs in the page before its own scripts, after recordErrors
+	keys         []string      // the configured keys, authorized_keys lines; the security key's own key alone if empty
+	noKeys       bool          // configure no keys at all
 	font         page.Font     // the terminal's font
 	fontsHeld    chan struct{} // the font's files arrive only once this is closed, or the test has ended
 	heldFont     string        // with fontsHeld, the one font URL path to hold, like /fonts/<hex>.ttf; "" holds them all
@@ -307,9 +311,13 @@ func openPageWith(t *testing.T, key *securitykeytest.Authenticator, serverAddr s
 	if dir == "" {
 		dir = builtPage(t)
 	}
+	keys := options.keys
+	if len(keys) == 0 && !options.noKeys {
+		keys = []string{string(key.AuthorizedKey(keyType, ""))}
+	}
 	pageHandler, err := page.Handler(dir, page.Config{
 		User:         osUser.Username,
-		Key:          string(key.AuthorizedKey(keyType, "")),
+		Keys:         keys,
 		HostKey:      string(ssh.MarshalAuthorizedKey(hostKey)),
 		LocalhostURL: options.localhostURL,
 	}, options.font)
@@ -330,12 +338,16 @@ func openPageWith(t *testing.T, key *securitykeytest.Authenticator, serverAddr s
 			pageHandler.ServeHTTP(w, r)
 		}))
 	}
+	relayRequests := new(atomic.Int32)
 	if !options.noRelay {
 		relayHandler, err := relay.Handler(serverAddr, origin)
 		if err != nil {
 			t.Fatal(err)
 		}
-		mux.Handle("/ws", relayHandler)
+		mux.Handle("/ws", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			relayRequests.Add(1)
+			relayHandler.ServeHTTP(w, r)
+		}))
 	}
 	server := &http.Server{Handler: mux}
 	go server.Serve(listener)
@@ -350,7 +362,7 @@ func openPageWith(t *testing.T, key *securitykeytest.Authenticator, serverAddr s
 	t.Cleanup(cancelTimeout)
 	ctx, cancelTab := chromedp.NewContext(timeoutCtx)
 	t.Cleanup(cancelTab)
-	p := &testPage{t: t, ctx: ctx}
+	p := &testPage{t: t, ctx: ctx, relayRequests: relayRequests}
 
 	if _, err := chromedp.Call(ctx, webauthn.Enable, webauthn.EnableParams{EnableUI: new(false)}); err != nil {
 		t.Fatalf("WebAuthn.enable: %v", err)
@@ -687,6 +699,25 @@ func otherHostKey(t *testing.T) ssh.PublicKey {
 	return key
 }
 
+// fingerprint returns key's SHA256 fingerprint, as the page stores it.
+func fingerprint(t *testing.T, key *securitykeytest.Authenticator) string {
+	t.Helper()
+	publicKey, _, _, _, err := ssh.ParseAuthorizedKey(key.AuthorizedKey(keyType, ""))
+	if err != nil {
+		t.Fatalf("ParseAuthorizedKey: %v", err)
+	}
+	return ssh.FingerprintSHA256(publicKey)
+}
+
+// authorizedKeys returns keys' authorized_keys lines.
+func authorizedKeys(keys ...*securitykeytest.Authenticator) []string {
+	lines := make([]string, len(keys))
+	for i, key := range keys {
+		lines[i] = string(key.AuthorizedKey(keyType, ""))
+	}
+	return lines
+}
+
 // findSSHKeygen returns $SHELLOE_SSH_KEYGEN, or else ssh-keygen from PATH.
 func findSSHKeygen(t *testing.T) string {
 	t.Helper()
@@ -753,6 +784,114 @@ func TestPageForwardsTheAgent(t *testing.T) {
 	check.Stdin = bytes.NewReader(message)
 	if output, err := check.CombinedOutput(); err != nil {
 		t.Errorf("ssh-keygen -Y check-novalidate: %v\n%s", err, output)
+	}
+}
+
+func TestPageLogsInAgainWithTheKeyTheSecurityKeySignedWith(t *testing.T) {
+	a, b := newKey(t), newKey(t)
+	server := startKeyAskingServer(t)
+	p := openPageWith(t, b, server.addr, server.hostKey, pageOptions{keys: authorizedKeys(a, b)})
+
+	// The server can't verify a security key's signature, so the login fails after it.
+	p.waitForOverlay("Couldn't log in:")
+	if got, want := server.queriedKeys(), []string{fingerprint(t, a), fingerprint(t, b)}; !slices.Equal(got, want) {
+		t.Errorf("the client offered the keys %q, want %q (a, then b)", got, want)
+	}
+	if got := p.signatures(); got != 2 {
+		t.Errorf("the security key made %d signatures, want 2 (asked for a, then for b)", got)
+	}
+}
+
+func TestPageTriesTheKeyThatLastLoggedInFirst(t *testing.T) {
+	a, b := newKey(t), newKey(t)
+	server := startKeyAskingServer(t)
+	stored, err := json.Marshal(fingerprint(t, b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := openPageWith(t, b, server.addr, server.hostKey, pageOptions{
+		initScript: `localStorage.setItem("shelloe.key", ` + string(stored) + `);`,
+		keys:       authorizedKeys(a, b),
+	})
+
+	p.waitForOverlay("Couldn't log in:")
+	if got := server.queriedKeys(); len(got) == 0 || got[0] != fingerprint(t, b) {
+		t.Errorf("the client offered the keys %q, want b, %s, first", got, fingerprint(t, b))
+	}
+	if got := p.signatures(); got != 1 {
+		t.Errorf("the security key made %d signatures, want 1", got)
+	}
+}
+
+// recordStoredKeys records in __storedKeys each fingerprint the page stores
+// as shelloe.key, and whether the overlay was shown as it did.
+const recordStoredKeys = `
+window.__storedKeys = [];
+const setItem = Storage.prototype.setItem;
+Storage.prototype.setItem = function (name, value) {
+  if (name === "shelloe.key") {
+    __storedKeys.push({fingerprint: value, overlayShown: !document.getElementById("overlay").hidden});
+  }
+  return setItem.call(this, name, value);
+};
+`
+
+type storedKey struct {
+	Fingerprint  string `json:"fingerprint"`
+	OverlayShown bool   `json:"overlayShown"`
+}
+
+func TestPageStoresTheKeyThatLoggedInBeforeHidingTheOverlay(t *testing.T) {
+	a, b := newKey(t), newKey(t)
+	server := startFakeServer(t)
+	stored, err := json.Marshal(fingerprint(t, b))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The server lets the client in without a signature, so the key that
+	// logged in is the first the client tries: the stored one.
+	p := openPageWith(t, b, server.addr, server.hostKey, pageOptions{
+		initScript: `localStorage.setItem("shelloe.key", ` + string(stored) + `);` + recordStoredKeys,
+		keys:       authorizedKeys(a, b),
+	})
+	server.nextSession(t)
+	p.waitForOverlay("")
+
+	want := []storedKey{{Fingerprint: fingerprint(t, b), OverlayShown: true}}
+	if got := evaluate[[]storedKey](p, `window.__storedKeys`); !slices.Equal(got, want) {
+		t.Errorf("the page stored %+v, want %+v: b, once, before the overlay was hidden", got, want)
+	}
+	if got := evaluate[string](p, `localStorage.getItem("shelloe.key") ?? ""`); got != fingerprint(t, b) {
+		t.Errorf("the stored key is %q, want b, %q", got, fingerprint(t, b))
+	}
+}
+
+func TestPageLogsInWhenItCantUseStorage(t *testing.T) {
+	key := newKey(t)
+	server := startFakeServer(t)
+	p := openPageWith(t, key, server.addr, server.hostKey, pageOptions{
+		// As when the browser blocks the site's storage.
+		initScript: `Object.defineProperty(window, "localStorage", {get() { throw new DOMException("storage is blocked", "SecurityError"); }});`,
+	})
+
+	server.nextSession(t)
+	p.waitForOverlay("")
+}
+
+func TestPageRemembersTheKeyThatLoggedIn(t *testing.T) {
+	a, b := newKey(t), newKey(t)
+	server := sshdtest.Start(t, slices.Concat(a.AuthorizedKey(keyType, ""), b.AuthorizedKey(keyType, "")))
+	p := openPageWith(t, b, server.Addr, server.HostKey, pageOptions{keys: authorizedKeys(a, b)})
+
+	p.waitForPrompt()
+	if got, want := evaluate[string](p, `localStorage.getItem("shelloe.key") ?? ""`), fingerprint(t, b); got != want {
+		t.Errorf("the page stored the key %q, want b, %q", got, want)
+	}
+	signatures := p.signatures()
+	p.do("reloading the page", chromedp.Reload())
+	p.waitForPrompt()
+	if got := p.signatures(); got != signatures+1 {
+		t.Errorf("the security key made %d signatures for the login after the reload, want 1", got-signatures)
 	}
 }
 
@@ -1554,7 +1693,7 @@ func TestPageGivesUpTheLoginWhenTheRelayHangsUp(t *testing.T) {
 	// The server checks the key when the client offers it, before the
 	// signature. Half a second after the check, the client has the server's
 	// PK_OK and waits for the security key, which nobody touches.
-	if !poll(func() bool { return server.keyQueries.Load() > 0 }) {
+	if !poll(func() bool { return len(server.queriedKeys()) > 0 }) {
 		t.Fatalf("the client didn't offer its key within %v", timeout)
 	}
 	time.Sleep(500 * time.Millisecond)
@@ -1624,6 +1763,26 @@ func TestPageSaysWhichSignalEndedTheSession(t *testing.T) {
 	server.nextSession(t).ExitSignal("TERM")
 	if _, button := p.waitForOverlay("The session ended: signal TERM."); !button {
 		t.Error("the Reconnect button is hidden after the session ended")
+	}
+}
+
+func TestPageSaysWhenNoKeyCanLogIn(t *testing.T) {
+	key := newKey(t)
+	server := startFakeServer(t)
+	p := openPageWith(t, key, server.addr, server.hostKey, pageOptions{noKeys: true})
+
+	const want = "No security key can log in here yet. Make one at new-key.html, and give its line to the server with -key."
+	if message, _ := p.waitForOverlay("No security key"); message != want {
+		t.Errorf("the overlay says %q, want %q", message, want)
+	}
+	if got := p.relayRequests.Load(); got != 0 {
+		t.Errorf("the page made %d requests for /ws, want none", got)
+	}
+	if got := server.connections(); got != 0 {
+		t.Errorf("the server accepted %d connections, want none", got)
+	}
+	if got := p.signatures(); got != 0 {
+		t.Errorf("the security key made %d signatures, want none", got)
 	}
 }
 

@@ -4,6 +4,9 @@ import { openTerminal } from "./term.mjs";
 // The page waits for the font at least until this many milliseconds after it started loading.
 const fontDeadline = 1000;
 
+// The fingerprint of the key that last logged in is stored under this name, so that the next login tries it first.
+const keyStorageName = "shelloe.key";
+
 const element = document.getElementById("terminal");
 const overlay = document.getElementById("overlay");
 const message = document.getElementById("message");
@@ -48,6 +51,23 @@ function status(state, text) {
   }
 }
 
+// storedKey returns the fingerprint of the key that last logged in, or
+// undefined. Storage may be unavailable, and then the login tries the first key.
+function storedKey() {
+  try {
+    return localStorage.getItem(keyStorageName) ?? undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+// storeKey stores the fingerprint of the key that logged in, unless storage is unavailable.
+function storeKey(fingerprint) {
+  try {
+    localStorage.setItem(keyStorageName, fingerprint);
+  } catch {}
+}
+
 function connect() {
   if (connectedBefore) {
     terminal.reset();
@@ -60,6 +80,8 @@ function connect() {
     rows: terminal.rows,
     write: (bytes, done) => terminal.write(bytes, done),
     status,
+    preferredKey: storedKey(),
+    loggedIn: storeKey,
   });
 }
 

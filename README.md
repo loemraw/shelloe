@@ -16,8 +16,10 @@ Then serve the page and its relay to the SSH server:
 
 ```sh
 go run ./cmd/shelloe -web web -target server:22 -origin https://shell.example.com \
-  -user you -key key.pub -host-key host.pub
+  -user you -key keys.pub -host-key host.pub
 ```
+
+The key file lists the security keys that may log in, one authorized_keys line each, all made for the page's site; blank lines and lines starting with `#` are skipped. `-key` is optional: without it, the page says that no security key can log in yet. A browser first tries the key it last logged in with, and otherwise tries the file's keys in order. If the security key signs with another key in the file, the page logs in with that one instead, which takes a second touch, and the browser remembers it. The forwarded agent holds the key that logged in.
 
 To draw the terminal in your own typeface, add `-font` with its font file, and `-font-bold`, `-font-italic` and `-font-bold-italic` for those styles if you have them. WOFF2 files are the smallest. If the font hasn't arrived by the time the client has loaded, and at least a second has passed, that visit uses the system's monospace font; the browser keeps the font for the next visit.
 
