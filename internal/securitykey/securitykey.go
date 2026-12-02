@@ -176,8 +176,7 @@ func (signer *keySigner) Sign(_ io.Reader, data []byte) (*ssh.Signature, error) 
 		return nil, err
 	}
 	if !signer.key.verify(assertion, r, s) {
-		return nil, errors.New("securitykey: the security key signed with a different key than the configured one " +
-			"(it may hold several keys for this site)")
+		return nil, &WrongKeyError{assertion: assertion, r: r, s: s}
 	}
 
 	return &ssh.Signature{
@@ -191,6 +190,28 @@ func (signer *keySigner) Sign(_ io.Reader, data []byte) (*ssh.Signature, error) 
 			Extensions: []byte{}, // checkAuthenticatorData refuses assertions with extensions
 		}),
 	}, nil
+}
+
+// WrongKeyError is the error a Key's signer returns when the security key signs with another key than the signer's.
+type WrongKeyError struct {
+	assertion *Assertion
+	r, s      *big.Int
+}
+
+// Error says that the security key signed with another key, which may be one it holds for the same site.
+func (e *WrongKeyError) Error() string {
+	return "securitykey: the security key signed with a different key than the configured one " +
+		"(it may hold several keys for this site)"
+}
+
+// SignedBy returns the first of keys that made the signature, or nil if none did.
+func (e *WrongKeyError) SignedBy(keys []*Key) *Key {
+	for _, key := range keys {
+		if key.verify(e.assertion, e.r, e.s) {
+			return key
+		}
+	}
+	return nil
 }
 
 // webauthnFields follow the ECDSA signature in a webauthn signature (PROTOCOL.u2f).

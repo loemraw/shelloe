@@ -426,6 +426,49 @@ func TestSignerRefuses(t *testing.T) {
 	})
 }
 
+func TestSignerReturnsAWrongKeyErrorWhenAnotherKeySigns(t *testing.T) {
+	fake := newAuthenticator(t)
+	other := newAuthenticator(t)
+	signer := parseKey(t, fake.AuthorizedKey(canonicalType, "")).Signer(other.Get)
+
+	_, err := signer.Sign(rand.Reader, []byte("data to sign"))
+	var wrongKey *securitykey.WrongKeyError
+	if !errors.As(err, &wrongKey) {
+		t.Fatalf("Sign error = %v, want a *securitykey.WrongKeyError", err)
+	}
+	const want = "securitykey: the security key signed with a different key than the configured one " +
+		"(it may hold several keys for this site)"
+	if err.Error() != want {
+		t.Errorf("Sign error = %q, want %q", err, want)
+	}
+}
+
+func TestWrongKeyErrorTellsWhichKeySigned(t *testing.T) {
+	a := newAuthenticator(t)
+	b := newAuthenticator(t)
+	keyA := parseKey(t, a.AuthorizedKey(canonicalType, "a"))
+	keyB := parseKey(t, b.AuthorizedKey(canonicalType, "b"))
+
+	_, err := keyA.Signer(b.Get).Sign(rand.Reader, []byte("data to sign"))
+	var wrongKey *securitykey.WrongKeyError
+	if !errors.As(err, &wrongKey) {
+		t.Fatalf("Sign error = %v, want a *securitykey.WrongKeyError", err)
+	}
+	// name names a key by its comment.
+	name := func(key *securitykey.Key) string {
+		if key == nil {
+			return "nil"
+		}
+		return key.Comment()
+	}
+	if got := wrongKey.SignedBy([]*securitykey.Key{keyA, keyB}); got != keyB {
+		t.Errorf("SignedBy([a, b]) = %s, want b", name(got))
+	}
+	if got := wrongKey.SignedBy([]*securitykey.Key{keyA}); got != nil {
+		t.Errorf("SignedBy([a]) = %s, want nil", name(got))
+	}
+}
+
 // findSSHKeygen returns $SHELLOE_SSH_KEYGEN, or else ssh-keygen from PATH.
 func findSSHKeygen(t *testing.T) string {
 	t.Helper()

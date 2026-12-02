@@ -44,20 +44,43 @@ type login struct {
 	signatures atomic.Int32
 }
 
-// setUp starts sshd for a fake security key and returns a Config that logs
-// in with it as the current user, on an 80x24 terminal.
-func setUp(t *testing.T) *login {
+// newFake returns a new fake security key for the site.
+func newFake(t *testing.T) *securitykeytest.Authenticator {
 	t.Helper()
 	fake, err := securitykeytest.New(rpID, origin)
 	if err != nil {
 		t.Fatalf("securitykeytest.New: %v", err)
 	}
-	// authorized_keys may spell the key type as its signature format.
-	server := sshdtest.Start(t, fake.AuthorizedKey("webauthn-sk-ecdsa-sha2-nistp256@openssh.com", ""))
-	key, err := securitykey.ParseKey(fake.AuthorizedKey("sk-ecdsa-sha2-nistp256@openssh.com", "shelloe-test"))
+	return fake
+}
+
+// parseKey returns fake's key, with comment.
+func parseKey(t *testing.T, fake *securitykeytest.Authenticator, comment string) *securitykey.Key {
+	t.Helper()
+	key, err := securitykey.ParseKey(fake.AuthorizedKey("sk-ecdsa-sha2-nistp256@openssh.com", comment))
 	if err != nil {
 		t.Fatalf("ParseKey: %v", err)
 	}
+	return key
+}
+
+// setUp starts sshd for a fake security key and returns a Config that logs
+// in with it as the current user, on an 80x24 terminal.
+func setUp(t *testing.T) *login {
+	t.Helper()
+	fake := newFake(t)
+	// authorized_keys may spell the key type as its signature format.
+	l := startSSHD(t, fake.AuthorizedKey("webauthn-sk-ecdsa-sha2-nistp256@openssh.com", ""), fake)
+	l.config.Keys = []*securitykey.Key{parseKey(t, fake, "shelloe-test")}
+	return l
+}
+
+// startSSHD starts sshd, letting in authorizedKeys, and returns a Config,
+// without Keys, that logs in as the current user, on an 80x24 terminal, with
+// fake making the signatures.
+func startSSHD(t *testing.T, authorizedKeys []byte, fake *securitykeytest.Authenticator) *login {
+	t.Helper()
+	server := sshdtest.Start(t, authorizedKeys)
 	osUser, err := user.Current()
 	if err != nil {
 		t.Fatal(err)
@@ -67,7 +90,6 @@ func setUp(t *testing.T) *login {
 	l.config = session.Config{
 		User:    osUser.Username,
 		HostKey: server.HostKey,
-		Key:     key,
 		Authenticator: func(rpID string, challenge []byte) (*securitykey.Assertion, error) {
 			l.signatures.Add(1)
 			return fake.Get(rpID, challenge)
@@ -76,6 +98,26 @@ func setUp(t *testing.T) *login {
 		Rows: 24,
 	}
 	return l
+}
+
+// setUpThreeKeys starts sshd for two fake security keys, a and b, and
+// returns a Config, without Keys, whose security key holds b. It returns
+// their keys, and the key c of a third that sshd doesn't let in.
+func setUpThreeKeys(t *testing.T) (l *login, a, b, c *securitykey.Key) {
+	t.Helper()
+	fakeA, fakeB, fakeC := newFake(t), newFake(t), newFake(t)
+	authorizedKeys := slices.Concat(fakeA.AuthorizedKey("sk-ecdsa-sha2-nistp256@openssh.com", ""),
+		fakeB.AuthorizedKey("sk-ecdsa-sha2-nistp256@openssh.com", ""))
+	l = startSSHD(t, authorizedKeys, fakeB)
+	return l, parseKey(t, fakeA, "a"), parseKey(t, fakeB, "b"), parseKey(t, fakeC, "c")
+}
+
+// keyName names a key by its comment, for messages.
+func keyName(key *securitykey.Key) string {
+	if key == nil {
+		return "nil"
+	}
+	return key.Comment()
 }
 
 // dial connects to the test's sshd.
@@ -273,7 +315,7 @@ func TestSessionForwardsTheAgent(t *testing.T) {
 	// sshd runs on this machine as this user, so the command sees these files.
 	dir := t.TempDir()
 	publicKeyPath := filepath.Join(dir, "key.pub")
-	if err := os.WriteFile(publicKeyPath, ssh.MarshalAuthorizedKey(config.Key.PublicKey()), 0o600); err != nil {
+	if err := os.WriteFile(publicKeyPath, ssh.MarshalAuthorizedKey(config.Keys[0].PublicKey()), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	message := []byte("a message to sign\n")
@@ -288,7 +330,7 @@ func TestSessionForwardsTheAgent(t *testing.T) {
 	if err := wait(t, s, timeout); err != nil {
 		t.Fatalf("the command failed: %v\n%s", err, output)
 	}
-	blob := base64.StdEncoding.EncodeToString(config.Key.PublicKey().Marshal())
+	blob := base64.StdEncoding.EncodeToString(config.Keys[0].PublicKey().Marshal())
 	if !strings.Contains(output, blob) {
 		t.Errorf("ssh-add -L on the server printed %q, want the key %s in it", output, blob)
 	}
@@ -306,6 +348,85 @@ func TestSessionForwardsTheAgent(t *testing.T) {
 	}
 	if got := l.signatures.Load(); got != 2 {
 		t.Errorf("the security key was asked for %d signatures, want 2 (the login and the agent's)", got)
+	}
+}
+
+func TestSessionLogsInWithTheKeyThatSigns(t *testing.T) {
+	l, a, b, _ := setUpThreeKeys(t)
+	config := l.config
+	config.Keys = []*securitykey.Key{a, b}
+	s := l.start(t, config)
+
+	if got := s.Key(); got != b {
+		t.Errorf("Key() = %s, want b", keyName(got))
+	}
+	if got := l.signatures.Load(); got != 2 {
+		t.Errorf("the security key was asked for %d signatures, want 2 (asking for a, then for b)", got)
+	}
+}
+
+func TestSessionAsksOnceWhenTheFirstKeySigns(t *testing.T) {
+	l, a, b, _ := setUpThreeKeys(t)
+	config := l.config
+	config.Keys = []*securitykey.Key{b, a}
+	s := l.start(t, config)
+
+	if got := s.Key(); got != b {
+		t.Errorf("Key() = %s, want b", keyName(got))
+	}
+	if got := l.signatures.Load(); got != 1 {
+		t.Errorf("the security key was asked for %d signatures, want 1", got)
+	}
+}
+
+func TestSessionSkipsAKeyTheServerRefusesWithoutASignature(t *testing.T) {
+	l, _, b, c := setUpThreeKeys(t)
+	config := l.config
+	config.Keys = []*securitykey.Key{c, b}
+	s := l.start(t, config)
+
+	if got := s.Key(); got != b {
+		t.Errorf("Key() = %s, want b", keyName(got))
+	}
+	if got := l.signatures.Load(); got != 1 {
+		t.Errorf("the security key was asked for %d signatures, want 1 (for b; sshd refuses c)", got)
+	}
+}
+
+func TestSessionRefusesASignatureByNoneOfTheKeys(t *testing.T) {
+	l, a, _, c := setUpThreeKeys(t)
+	config := l.config
+	config.Keys = []*securitykey.Key{a, c}
+
+	s, err := session.Start(l.dial(t), config)
+	if err == nil {
+		s.Close()
+		t.Fatal("Start logged in, though the security key signed with none of the Keys")
+	}
+	if want := "the security key signed with none of the configured keys"; !strings.Contains(err.Error(), want) {
+		t.Errorf("Start error = %q, want it to say %q", err, want)
+	}
+	if got := l.signatures.Load(); got != 1 {
+		t.Errorf("the security key was asked for %d signatures, want 1", got)
+	}
+}
+
+func TestSessionForwardsOnlyTheKeyThatLoggedIn(t *testing.T) {
+	l, a, b, _ := setUpThreeKeys(t)
+	config := l.config
+	config.Keys = []*securitykey.Key{a, b}
+	config.Command = "ssh-add -L"
+	s := l.start(t, config)
+
+	output := readToEOF(t, s)
+	if err := wait(t, s, timeout); err != nil {
+		t.Fatalf("ssh-add -L failed: %v\n%s", err, output)
+	}
+	if blob := base64.StdEncoding.EncodeToString(b.PublicKey().Marshal()); !strings.Contains(output, blob) {
+		t.Errorf("ssh-add -L on the server printed %q, want b, %s, in it", output, blob)
+	}
+	if blob := base64.StdEncoding.EncodeToString(a.PublicKey().Marshal()); strings.Contains(output, blob) {
+		t.Errorf("ssh-add -L on the server printed %q, with a, %s, in it, which didn't log in", output, blob)
 	}
 }
 
@@ -375,6 +496,14 @@ func TestStartRefusesIncompleteConfig(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ParseKey: %v", err)
 	}
+	otherSite, err := securitykeytest.New("other.example.com", "https://other.example.com")
+	if err != nil {
+		t.Fatalf("securitykeytest.New: %v", err)
+	}
+	otherSitesKey, err := securitykey.ParseKey(otherSite.AuthorizedKey("sk-ecdsa-sha2-nistp256@openssh.com", ""))
+	if err != nil {
+		t.Fatalf("ParseKey: %v", err)
+	}
 	hostPublicKey, _, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -390,7 +519,9 @@ func TestStartRefusesIncompleteConfig(t *testing.T) {
 	}{
 		{"no user", func(c *session.Config) { c.User = "" }},
 		{"no host key", func(c *session.Config) { c.HostKey = nil }},
-		{"no key", func(c *session.Config) { c.Key = nil }},
+		{"no keys", func(c *session.Config) { c.Keys = nil }},
+		{"a nil key", func(c *session.Config) { c.Keys = []*securitykey.Key{key, nil} }},
+		{"keys for two sites", func(c *session.Config) { c.Keys = []*securitykey.Key{key, otherSitesKey} }},
 		{"no authenticator", func(c *session.Config) { c.Authenticator = nil }},
 		{"no columns", func(c *session.Config) { c.Cols = 0 }},
 		{"no rows", func(c *session.Config) { c.Rows = 0 }},
@@ -400,7 +531,7 @@ func TestStartRefusesIncompleteConfig(t *testing.T) {
 			config := session.Config{
 				User:          "someone",
 				HostKey:       hostKey,
-				Key:           key,
+				Keys:          []*securitykey.Key{key},
 				Authenticator: fake.Get,
 				Cols:          80,
 				Rows:          24,

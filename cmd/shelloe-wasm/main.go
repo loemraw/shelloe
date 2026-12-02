@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"syscall/js"
@@ -35,24 +36,33 @@ func main() {
 	select {}
 }
 
-// connect is shelloe.connect({url, config, cols, rows, write, status}). It
-// returns {input, resize} at once and connects in the background. status gets,
-// in order, "signing-in", "connected", "signing" and "signed" around each
-// signature for the forwarded agent, and "ended" with a message. After
-// "ended", write and status aren't called, and input and resize do nothing.
+// connect is shelloe.connect({url, config, cols, rows, write, status,
+// preferredKey, loggedIn}). It returns {input, resize} at once and connects in
+// the background. The login tries config's keys in order, but the key whose
+// fingerprint, as ssh.FingerprintSHA256 writes it, is the string preferredKey
+// goes first. loggedIn, if it's a function, gets the fingerprint of the key
+// that logged in, once, before the "connected" status. status gets, in order,
+// "signing-in", "connected", "signing" and "signed" around each signature for
+// the forwarded agent, and "ended" with a message. After "ended", write and
+// status aren't called, and input and resize do nothing.
 func connect(_ js.Value, args []js.Value) any {
 	options := args[0]
 	c := &client{
 		write:      options.Get("write"),
 		status:     options.Get("status"),
+		loggedIn:   options.Get("loggedIn"),
 		inputReady: make(chan struct{}, 1),
 		sizes:      make(chan size, 1),
 		output:     flowcontrol.New(),
 	}
+	var preferredKey string
+	if value := options.Get("preferredKey"); value.Type() == js.TypeString {
+		preferredKey = value.String()
+	}
 	// The Funcs are never released: JS may call them after the session has
 	// ended, and a released Func must not be called.
 	c.done = js.FuncOf(c.writeDone)
-	go c.run(options.Get("url").String(), options.Get("config"), options.Get("cols").Int(), options.Get("rows").Int())
+	go c.run(options.Get("url").String(), options.Get("config"), preferredKey, options.Get("cols").Int(), options.Get("rows").Int())
 	return map[string]any{
 		"input":  js.FuncOf(c.input),
 		"resize": js.FuncOf(c.resize),
@@ -61,8 +71,9 @@ func connect(_ js.Value, args []js.Value) any {
 
 // client is one call of connect: a connection to the server, from the login until the session ends.
 type client struct {
-	write  js.Value // the page's write(bytes, done)
-	status js.Value // the page's status(state, message)
+	write    js.Value // the page's write(bytes, done)
+	status   js.Value // the page's status(state, message)
+	loggedIn js.Value // the page's loggedIn(fingerprint), if it's a function
 
 	statusMu sync.Mutex
 	ended    atomic.Bool // set, under statusMu, as the "ended" status is sent
@@ -81,11 +92,15 @@ type client struct {
 type size struct{ cols, rows int }
 
 // run logs in, runs the session and reports its end.
-func (c *client) run(url string, config js.Value, cols, rows int) {
+func (c *client) run(url string, config js.Value, preferredKey string, cols, rows int) {
 	c.setStatus("signing-in")
-	cfg, err := parseConfig(config)
+	cfg, err := parseConfig(config, preferredKey)
 	if err != nil {
 		c.end("The page's configuration is invalid: " + err.Error())
+		return
+	}
+	if len(cfg.Keys) == 0 {
+		c.end("No security key can log in here yet. Make one at new-key.html, and give its line to the server with -key.")
 		return
 	}
 
@@ -118,6 +133,9 @@ func (c *client) run(url string, config js.Value, cols, rows int) {
 		c.end("Couldn't log in: " + err.Error())
 		return
 	}
+	if c.loggedIn.Type() == js.TypeFunction {
+		c.loggedIn.Invoke(ssh.FingerprintSHA256(s.Key().PublicKey()))
+	}
 	c.setStatus("connected")
 
 	outputDone := make(chan struct{})
@@ -135,21 +153,33 @@ func (c *client) run(url string, config js.Value, cols, rows int) {
 	c.end(endMessage(err))
 }
 
-// parseConfig reads the page's config.json, which the page passes as an object.
-func parseConfig(value js.Value) (session.Config, error) {
+// parseConfig reads the page's config.json, which the page passes as an
+// object. The key whose fingerprint is preferredKey comes first in the
+// Config's Keys, and the others follow in config.json's order.
+func parseConfig(value js.Value, preferredKey string) (session.Config, error) {
 	var config page.Config
 	if err := json.Unmarshal([]byte(js.Global().Get("JSON").Call("stringify", value).String()), &config); err != nil {
 		return session.Config{}, err
 	}
-	key, err := securitykey.ParseKey([]byte(config.Key))
-	if err != nil {
-		return session.Config{}, err
+	keys := make([]*securitykey.Key, len(config.Keys))
+	for i, line := range config.Keys {
+		key, err := securitykey.ParseKey([]byte(line))
+		if err != nil {
+			return session.Config{}, fmt.Errorf("key %d: %w", i+1, err)
+		}
+		keys[i] = key
+	}
+	preferred := slices.IndexFunc(keys, func(key *securitykey.Key) bool {
+		return ssh.FingerprintSHA256(key.PublicKey()) == preferredKey
+	})
+	if preferred > 0 {
+		keys = slices.Concat(keys[preferred:preferred+1], keys[:preferred], keys[preferred+1:])
 	}
 	hostKey, _, _, _, err := ssh.ParseAuthorizedKey([]byte(config.HostKey))
 	if err != nil {
 		return session.Config{}, fmt.Errorf("host key: %w", err)
 	}
-	return session.Config{User: config.User, HostKey: hostKey, Key: key, Command: config.Command}, nil
+	return session.Config{User: config.User, HostKey: hostKey, Keys: keys, Command: config.Command}, nil
 }
 
 // endMessage says why the session ended, given what Wait returned.

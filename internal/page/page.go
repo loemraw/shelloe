@@ -47,11 +47,11 @@ var contentTypes = map[string]string{
 // Config is what the page needs: how to log in, and where links to the
 // server's localhost go.
 type Config struct {
-	User         string `json:"user"`                   // the user to log in as
-	Key          string `json:"key"`                    // the security key's public key: an authorized_keys line that securitykey.ParseKey accepts
-	HostKey      string `json:"hostKey"`                // the SSH server's host key, an authorized_keys line
-	Command      string `json:"command,omitempty"`      // the command to run instead of the login shell; "" runs the login shell
-	LocalhostURL string `json:"localhostURL,omitempty"` // where the browser reaches the SSH server's localhost ports, with {port} for the port; "" opens links to localhost as they are
+	User         string   `json:"user"`                   // the user to log in as
+	Keys         []string `json:"keys"`                   // the security keys' public keys, each an authorized_keys line that securitykey.ParseKey accepts, all for one site
+	HostKey      string   `json:"hostKey"`                // the SSH server's host key, an authorized_keys line
+	Command      string   `json:"command,omitempty"`      // the command to run instead of the login shell; "" runs the login shell
+	LocalhostURL string   `json:"localhostURL,omitempty"` // where the browser reaches the SSH server's localhost ports, with {port} for the port; "" opens links to localhost as they are
 }
 
 // Font is the terminal's typeface: a font file for each style.
@@ -108,8 +108,8 @@ func Handler(dir string, config Config, font Font) (http.Handler, error) {
 	if config.User == "" {
 		return nil, errors.New("page: the user is empty")
 	}
-	if _, err := securitykey.ParseKey([]byte(config.Key)); err != nil {
-		return nil, fmt.Errorf("page: key: %w", err)
+	if err := checkKeys(config.Keys); err != nil {
+		return nil, err
 	}
 	if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(config.HostKey)); err != nil {
 		return nil, fmt.Errorf("page: host key: %w", err)
@@ -133,11 +133,38 @@ func Handler(dir string, config Config, font Font) (http.Handler, error) {
 		return nil, err
 	}
 
+	if config.Keys == nil {
+		// The page reads [] as no key to log in with; a nil slice would be null.
+		config.Keys = []string{}
+	}
 	encoded, err := json.Marshal(servedConfig{Config: config, Font: faces})
 	if err != nil {
 		return nil, fmt.Errorf("page: %w", err)
 	}
 	return &handler{files: files, fonts: fonts, config: encoded}, nil
+}
+
+// checkKeys returns an error that says what's wrong with keys, or nil if
+// they are different security keys for one site, or none.
+func checkKeys(keys []string) error {
+	parsed := make([]*securitykey.Key, len(keys))
+	for i, line := range keys {
+		key, err := securitykey.ParseKey([]byte(line))
+		if err != nil {
+			return fmt.Errorf("page: key %d: %w", i+1, err)
+		}
+		for j, earlier := range parsed[:i] {
+			if bytes.Equal(key.PublicKey().Marshal(), earlier.PublicKey().Marshal()) {
+				return fmt.Errorf("page: keys %d and %d are the same key", j+1, i+1)
+			}
+		}
+		parsed[i] = key
+		if key.RPID() != parsed[0].RPID() {
+			return fmt.Errorf("page: key %d is for the site %q, and key 1 for %q; the page serves one site",
+				i+1, key.RPID(), parsed[0].RPID())
+		}
+	}
+	return nil
 }
 
 // checkLocalhostURL returns an error that says what's wrong with

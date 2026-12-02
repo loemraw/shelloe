@@ -6,8 +6,8 @@ import (
 	"crypto/rand"
 	"errors"
 	"net"
+	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
@@ -21,11 +21,11 @@ type fakeServer struct {
 	addr     string
 	hostKey  ssh.PublicKey
 	sessions chan *fakeSession
-	// keyQueries counts the key-asking server's checks of the client's key.
-	keyQueries atomic.Int32
 
 	mu    sync.Mutex
 	conns []net.Conn
+	// queried holds the fingerprints of the keys the key-asking server has checked, in order.
+	queried []string
 }
 
 // startFakeServer starts a fake server that lets anyone in without a signature.
@@ -66,8 +66,10 @@ func startServer(t *testing.T, askForKey bool) *fakeServer {
 	}
 	config := &ssh.ServerConfig{NoClientAuth: !askForKey}
 	if askForKey {
-		config.PublicKeyCallback = func(ssh.ConnMetadata, ssh.PublicKey) (*ssh.Permissions, error) {
-			server.keyQueries.Add(1)
+		config.PublicKeyCallback = func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			server.mu.Lock()
+			defer server.mu.Unlock()
+			server.queried = append(server.queried, ssh.FingerprintSHA256(key))
 			return nil, nil
 		}
 	}
@@ -86,6 +88,20 @@ func startServer(t *testing.T, askForKey bool) *fakeServer {
 	}()
 	t.Cleanup(server.closeConnections)
 	return server
+}
+
+// queriedKeys returns the fingerprints of the keys the key-asking server has checked, in order.
+func (server *fakeServer) queriedKeys() []string {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	return slices.Clone(server.queried)
+}
+
+// connections returns how many connections the server has accepted.
+func (server *fakeServer) connections() int {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	return len(server.conns)
 }
 
 // closeConnections closes every connection the server has accepted, as a server that goes away would.
@@ -252,7 +268,7 @@ func (s *fakeSession) waitForSize(t *testing.T, ok func(cols, rows int) bool) (c
 
 // AgentSign asks the forwarded agent to sign data with its first key, as a
 // program on the server would. The client checks each assertion against the
-// configured key before it returns a signature, so a signature means the
+// agent's key before it returns a signature, so a signature means the
 // browser signed with that key.
 func (s *fakeSession) AgentSign(data []byte) (*ssh.Signature, error) {
 	s.mu.Lock()

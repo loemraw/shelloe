@@ -19,7 +19,8 @@ import (
 type Config struct {
 	User    string
 	HostKey ssh.PublicKey // the only host key accepted
-	Key     *securitykey.Key
+	// Keys are the keys the server may accept, all made for the same site; the login tries them in order.
+	Keys []*securitykey.Key
 	// Authenticator makes the security key's signatures, for the login and for the forwarded agent.
 	// If the session ends during a signature for the forwarded agent, that signature waits until
 	// Authenticator returns, so Authenticator should give up when the session ends.
@@ -40,10 +41,22 @@ func (cfg *Config) check() error {
 		return errors.New("session: no User to log in as")
 	case cfg.HostKey == nil:
 		return errors.New("session: no HostKey to accept")
-	case cfg.Key == nil:
-		return errors.New("session: no Key to log in with")
+	case len(cfg.Keys) == 0:
+		return errors.New("session: no Keys to log in with")
+	}
+	for i, key := range cfg.Keys {
+		if key == nil {
+			return fmt.Errorf("session: Keys[%d] is nil", i)
+		}
+	}
+	for _, key := range cfg.Keys[1:] {
+		if key.RPID() != cfg.Keys[0].RPID() {
+			return fmt.Errorf("session: the Keys are for different sites, %q and %q", cfg.Keys[0].RPID(), key.RPID())
+		}
+	}
+	switch {
 	case cfg.Authenticator == nil:
-		return errors.New("session: no Authenticator to sign with the Key")
+		return errors.New("session: no Authenticator to sign with the Keys")
 	case cfg.Cols <= 0 || cfg.Rows <= 0:
 		return fmt.Errorf("session: the terminal is %d columns by %d rows; both must be at least 1", cfg.Cols, cfg.Rows)
 	}
@@ -53,6 +66,7 @@ func (cfg *Config) check() error {
 // Session is a logged-in shell or command on a pty.
 type Session struct {
 	client  *ssh.Client
+	key     *securitykey.Key
 	session *ssh.Session
 	input   io.WriteCloser
 	output  *io.PipeReader
@@ -70,7 +84,7 @@ func Start(conn net.Conn, cfg Config) (*Session, error) {
 	if err := cfg.check(); err != nil {
 		return nil, err
 	}
-	signer := cfg.Key.Signer(cfg.Authenticator)
+	l := &login{cfg: &cfg}
 	config := &ssh.ClientConfig{
 		Config: ssh.Config{
 			// ChaCha20 comes first: WebAssembly has no AES instructions, so it's the fastest cipher there.
@@ -84,7 +98,8 @@ func Start(conn net.Conn, cfg Config) (*Session, error) {
 			},
 		},
 		User:              cfg.User,
-		Auth:              []ssh.AuthMethod{ssh.PublicKeys(signer)},
+		Auth:              []ssh.AuthMethod{ssh.PublicKeysCallback(l.signers)},
+		AuthCallback:      l.retry,
 		HostKeyCallback:   ssh.FixedHostKey(cfg.HostKey),
 		HostKeyAlgorithms: hostKeyAlgorithms(cfg.HostKey),
 	}
@@ -95,12 +110,80 @@ func Start(conn net.Conn, cfg Config) (*Session, error) {
 	}
 	client := ssh.NewClient(sshConn, channels, requests)
 
-	s, err := start(client, signer, cfg)
+	key := l.loggedInWith
+	if key == nil {
+		// The server let the client in without asking for a signature.
+		key = cfg.Keys[0]
+	}
+	s, err := start(client, key, cfg)
 	if err != nil {
 		client.Close()
 		return nil, err
 	}
 	return s, nil
+}
+
+// login logs in with one of the Keys. The publickey method asks the server
+// about each key in turn, and has the security key sign for the first that
+// the server accepts. The security key may sign with another of the Keys
+// instead. Such a signature can't log in with either key, since it covers the
+// public key, so retry logs in again with the key that signed, which takes a
+// second signature.
+type login struct {
+	cfg *Config
+
+	signedBy     *securitykey.Key // the key the security key signed with instead of the one asked for
+	retried      bool             // whether retry has offered signedBy
+	loggedInWith *securitykey.Key // the key that last signed as asked
+}
+
+// signers returns a signer for each of the Keys, in order.
+func (l *login) signers() ([]ssh.Signer, error) {
+	signers := make([]ssh.Signer, len(l.cfg.Keys))
+	for i, key := range l.cfg.Keys {
+		signers[i] = &loginSigner{login: l, key: key, signer: key.Signer(l.cfg.Authenticator)}
+	}
+	return signers, nil
+}
+
+// retry is the ClientConfig's AuthCallback. Once, after the security key has
+// signed with another of the Keys than the one asked for, it logs in with
+// that key, which asks for another signature. Otherwise it leaves the choice
+// to the ClientConfig's Auth.
+func (l *login) retry(*ssh.ClientAuthContext) (ssh.AuthMethod, error) {
+	if l.signedBy == nil || l.retried {
+		return nil, nil
+	}
+	l.retried = true
+	signer := &loginSigner{login: l, key: l.signedBy, signer: l.signedBy.Signer(l.cfg.Authenticator)}
+	return ssh.PublicKeysCallback(func() ([]ssh.Signer, error) { return []ssh.Signer{signer}, nil }), nil
+}
+
+// loginSigner signs a login with key, and records in login which key signed.
+type loginSigner struct {
+	login  *login
+	key    *securitykey.Key
+	signer ssh.Signer
+}
+
+func (s *loginSigner) PublicKey() ssh.PublicKey { return s.key.PublicKey() }
+
+func (s *loginSigner) Sign(rand io.Reader, data []byte) (*ssh.Signature, error) {
+	signature, err := s.signer.Sign(rand, data)
+	var wrongKey *securitykey.WrongKeyError
+	if errors.As(err, &wrongKey) {
+		keys := s.login.cfg.Keys
+		s.login.signedBy = wrongKey.SignedBy(keys)
+		if len(keys) > 1 && s.login.signedBy == nil {
+			return nil, errors.New("session: the security key signed with none of the configured keys")
+		}
+		return nil, err
+	}
+	if err != nil {
+		return nil, err
+	}
+	s.login.loggedInWith = s.key
+	return signature, nil
 }
 
 // hostKeyAlgorithms returns the host key algorithms that make the server
@@ -112,9 +195,9 @@ func hostKeyAlgorithms(key ssh.PublicKey) []string {
 	return []string{key.Type()}
 }
 
-// start does Start's work after the login; the caller closes client if it fails.
-func start(client *ssh.Client, signer ssh.Signer, cfg Config) (*Session, error) {
-	if err := agent.ForwardToAgent(client, keyagent.New(signer, cfg.Key.Comment(), cfg.Notify)); err != nil {
+// start does Start's work after the login with key; the caller closes client if it fails.
+func start(client *ssh.Client, key *securitykey.Key, cfg Config) (*Session, error) {
+	if err := agent.ForwardToAgent(client, keyagent.New(key.Signer(cfg.Authenticator), key.Comment(), cfg.Notify)); err != nil {
 		return nil, fmt.Errorf("session: serving the agent: %w", err)
 	}
 	session, err := client.NewSession()
@@ -148,6 +231,7 @@ func start(client *ssh.Client, signer ssh.Signer, cfg Config) (*Session, error) 
 
 	s := &Session{
 		client:  client,
+		key:     key,
 		session: session,
 		input:   input,
 		output:  output,
@@ -161,6 +245,10 @@ func start(client *ssh.Client, signer ssh.Signer, cfg Config) (*Session, error) 
 	}()
 	return s, nil
 }
+
+// Key returns the key that logged in, one of the Config's Keys: the first,
+// if the server let the client in without asking for a signature.
+func (s *Session) Key() *securitykey.Key { return s.key }
 
 // Read reads the pty's output, unchanged. It returns io.EOF once the command
 // has exited and all its output has been read.

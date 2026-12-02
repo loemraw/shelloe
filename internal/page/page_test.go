@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strconv"
 	"strings"
@@ -61,15 +62,21 @@ func ed25519AuthorizedKey(t *testing.T) string {
 	return string(ssh.MarshalAuthorizedKey(key))
 }
 
-func validConfig(t *testing.T) page.Config {
+// securityKey returns a new security key's authorized_keys line, for the site rpID.
+func securityKey(t *testing.T, rpID string) string {
 	t.Helper()
-	authenticator, err := securitykeytest.New("shell.example.com", "https://shell.example.com")
+	authenticator, err := securitykeytest.New(rpID, "https://"+rpID)
 	if err != nil {
 		t.Fatal(err)
 	}
+	return string(authenticator.AuthorizedKey("sk-ecdsa-sha2-nistp256@openssh.com", ""))
+}
+
+func validConfig(t *testing.T) page.Config {
+	t.Helper()
 	return page.Config{
 		User:    "alice",
-		Key:     string(authenticator.AuthorizedKey("sk-ecdsa-sha2-nistp256@openssh.com", "")),
+		Keys:    []string{securityKey(t, "shell.example.com"), securityKey(t, "shell.example.com")},
 		HostKey: ed25519AuthorizedKey(t),
 		Command: "tmux attach",
 	}
@@ -196,8 +203,16 @@ func TestConfigIsServedAsJSON(t *testing.T) {
 	if err := json.Unmarshal(body, &got); err != nil {
 		t.Fatal(err)
 	}
-	if got != config {
+	if !reflect.DeepEqual(got, config) {
 		t.Errorf("config = %+v, want %+v", got, config)
+	}
+	var fields map[string]json.RawMessage
+	if err := json.Unmarshal(body, &fields); err != nil {
+		t.Fatal(err)
+	}
+	var keys []string
+	if err := json.Unmarshal(fields["keys"], &keys); err != nil || !slices.Equal(keys, config.Keys) {
+		t.Errorf("config.json's keys are %s, want an array of the two keys", fields["keys"])
 	}
 	if got := response.Header.Get("Content-Type"); got != "application/json" {
 		t.Errorf("Content-Type = %q", got)
@@ -288,24 +303,38 @@ func TestHandlerRefusesBadArguments(t *testing.T) {
 	good := validConfig(t)
 	goodDir := writeFiles(t, files)
 	edKey := ed25519AuthorizedKey(t)
+	key := good.Keys[0]
+	keyWithAComment := strings.TrimSpace(key) + " the same key"
+	otherSitesKey := securityKey(t, "other.example.com")
 
 	tests := []struct {
-		name   string
-		dir    string
-		modify func(*page.Config)
+		name    string
+		dir     string
+		modify  func(*page.Config)
+		wantErr string
 	}{
-		{"directory without an index.html", writeFiles(t, map[string]string{"main.mjs": "x"}), func(*page.Config) {}},
-		{"directory that doesn't exist", filepath.Join(t.TempDir(), "missing"), func(*page.Config) {}},
-		{"empty user", goodDir, func(c *page.Config) { c.User = "" }},
-		{"key that isn't a security key", goodDir, func(c *page.Config) { c.Key = edKey }},
-		{"host key that isn't a key", goodDir, func(c *page.Config) { c.HostKey = "not a key" }},
+		{"directory without an index.html", writeFiles(t, map[string]string{"main.mjs": "x"}), func(*page.Config) {}, "has no index.html"},
+		{"directory that doesn't exist", filepath.Join(t.TempDir(), "missing"), func(*page.Config) {}, "no such file or directory"},
+		{"empty user", goodDir, func(c *page.Config) { c.User = "" }, "page: the user is empty"},
+		{"key that isn't a security key", goodDir, func(c *page.Config) { c.Keys = []string{edKey} }, "page: key 1: securitykey: "},
+		{"second key that isn't a key", goodDir, func(c *page.Config) { c.Keys = []string{key, "not a key"} }, "page: key 2: securitykey: "},
+		{"the same key twice", goodDir, func(c *page.Config) { c.Keys = []string{key, keyWithAComment} }, "page: keys 1 and 2 are the same key"},
+		{
+			"keys for two sites", goodDir, func(c *page.Config) { c.Keys = []string{key, otherSitesKey} },
+			`page: key 2 is for the site "other.example.com", and key 1 for "shell.example.com"; the page serves one site`,
+		},
+		{"host key that isn't a key", goodDir, func(c *page.Config) { c.HostKey = "not a key" }, "page: host key: "},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
 			config := good
 			test.modify(&config)
-			if _, err := page.Handler(test.dir, config, page.Font{}); err == nil {
-				t.Error("Handler returned no error")
+			_, err := page.Handler(test.dir, config, page.Font{})
+			if err == nil {
+				t.Fatal("Handler returned no error")
+			}
+			if !strings.Contains(err.Error(), test.wantErr) {
+				t.Errorf("Handler error = %q, want it to contain %q", err, test.wantErr)
 			}
 		})
 	}
@@ -315,6 +344,36 @@ func TestHandlerRefusesBadArguments(t *testing.T) {
 			t.Errorf("Handler returned %v", err)
 		}
 	})
+}
+
+func TestConfigHasAnEmptyListOfKeysWithoutKeys(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		keys []string
+	}{
+		{"nil", nil},
+		{"empty", []string{}},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			config := validConfig(t)
+			config.Keys = test.keys
+			handler, err := page.Handler(writeFiles(t, files), config, page.Font{})
+			if err != nil {
+				t.Fatalf("Handler refused a config without keys: %v", err)
+			}
+			server := httptest.NewServer(handler)
+			t.Cleanup(server.Close)
+
+			_, body := get(t, server, "GET", "/config.json", nil)
+			var fields map[string]json.RawMessage
+			if err := json.Unmarshal(body, &fields); err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := fields["keys"]; !ok || string(got) != "[]" {
+				t.Errorf("config.json's keys are %s, want []", got)
+			}
+		})
+	}
 }
 
 func TestConfigHasTheLocalhostURLOnlyWhenItIsSet(t *testing.T) {

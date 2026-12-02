@@ -6,6 +6,10 @@ import (
 	"crypto/rand"
 	"io"
 	"net"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -15,15 +19,32 @@ import (
 	"github.com/loemraw/shelloe/internal/securitykey/securitykeytest"
 )
 
-// testServer is an SSH server in the test process that lets in any password.
+// testServer is an SSH server in the test process.
 type testServer struct {
 	addr     string
 	hostKey  ssh.PublicKey
 	stalled  chan struct{} // closed by stopReading
 	released chan struct{} // closed when the test ends, if stalled
+
+	mu      sync.Mutex
+	queried []string // the fingerprints of the keys asked about, in order
 }
 
+// startTestServer starts a server that lets in any password. It accepts any
+// key when asked about it, but it can't verify a security key's signature, so
+// it lets in no key.
 func startTestServer(t *testing.T) *testServer {
+	t.Helper()
+	return startServer(t, false)
+}
+
+// startOpenServer starts a server that lets anyone in without asking for a signature.
+func startOpenServer(t *testing.T) *testServer {
+	t.Helper()
+	return startServer(t, true)
+}
+
+func startServer(t *testing.T, noClientAuth bool) *testServer {
 	t.Helper()
 	_, hostPrivateKey, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
@@ -33,10 +54,6 @@ func startTestServer(t *testing.T) *testServer {
 	if err != nil {
 		t.Fatal(err)
 	}
-	config := &ssh.ServerConfig{
-		PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) { return nil, nil },
-	}
-	config.AddHostKey(hostSigner)
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -49,6 +66,17 @@ func startTestServer(t *testing.T) *testServer {
 		stalled:  make(chan struct{}),
 		released: make(chan struct{}),
 	}
+	config := &ssh.ServerConfig{
+		NoClientAuth:     noClientAuth,
+		PasswordCallback: func(ssh.ConnMetadata, []byte) (*ssh.Permissions, error) { return nil, nil },
+		PublicKeyCallback: func(_ ssh.ConnMetadata, key ssh.PublicKey) (*ssh.Permissions, error) {
+			server.mu.Lock()
+			defer server.mu.Unlock()
+			server.queried = append(server.queried, ssh.FingerprintSHA256(key))
+			return nil, nil
+		},
+	}
+	config.AddHostKey(hostSigner)
 	go func() {
 		for {
 			conn, err := listener.Accept()
@@ -59,6 +87,13 @@ func startTestServer(t *testing.T) *testServer {
 		}
 	}()
 	return server
+}
+
+// queriedKeys returns the fingerprints of the keys that clients have asked the server about, in order.
+func (server *testServer) queriedKeys() []string {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	return slices.Clone(server.queried)
 }
 
 // stopReading makes the server stop reading its connections until the test ends.
@@ -171,13 +206,113 @@ func startSession(t *testing.T, server *testServer, command string) *Session {
 	}
 	client := ssh.NewClient(sshConn, channels, requests)
 
-	s, err := start(client, key.Signer(fake.Get), Config{Key: key, Command: command, Cols: 80, Rows: 24})
+	s, err := start(client, key, Config{Authenticator: fake.Get, Command: command, Cols: 80, Rows: 24})
 	if err != nil {
 		client.Close()
 		t.Fatalf("start: %v", err)
 	}
 	t.Cleanup(func() { s.Close() })
 	return s
+}
+
+// newKeys returns n fake security keys for one site, and their keys.
+func newKeys(t *testing.T, n int) ([]*securitykeytest.Authenticator, []*securitykey.Key) {
+	t.Helper()
+	var fakes []*securitykeytest.Authenticator
+	var keys []*securitykey.Key
+	for range n {
+		fake, err := securitykeytest.New("shell.example.com", "https://shell.example.com")
+		if err != nil {
+			t.Fatalf("securitykeytest.New: %v", err)
+		}
+		key, err := securitykey.ParseKey(fake.AuthorizedKey("sk-ecdsa-sha2-nistp256@openssh.com", ""))
+		if err != nil {
+			t.Fatalf("ParseKey: %v", err)
+		}
+		fakes = append(fakes, fake)
+		keys = append(keys, key)
+	}
+	return fakes, keys
+}
+
+// logIn calls Start over a new connection to server, with keys and with fake
+// making the signatures, and also returns how many signatures fake was asked
+// for. It closes the session when the test ends.
+func logIn(t *testing.T, server *testServer, keys []*securitykey.Key, fake *securitykeytest.Authenticator) (*Session, int, error) {
+	t.Helper()
+	conn, err := net.Dial("tcp", server.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var signatures atomic.Int32
+	s, err := Start(conn, Config{
+		User:    "someone",
+		HostKey: server.hostKey,
+		Keys:    keys,
+		Authenticator: func(rpID string, challenge []byte) (*securitykey.Assertion, error) {
+			signatures.Add(1)
+			return fake.Get(rpID, challenge)
+		},
+		Cols: 80,
+		Rows: 24,
+	})
+	if err == nil {
+		t.Cleanup(func() { s.Close() })
+	}
+	return s, int(signatures.Load()), err
+}
+
+func TestLoginOffersTheFirstKeyThenTheKeyThatSigned(t *testing.T) {
+	server := startTestServer(t)
+	fakes, keys := newKeys(t, 2)
+
+	// The security key holds the second key, so it signs with that whichever the login asks for.
+	_, signatures, err := logIn(t, server, keys, fakes[1])
+	if err == nil {
+		t.Fatal("Start logged in, though the server can't verify a security key's signature")
+	}
+	want := []string{ssh.FingerprintSHA256(keys[0].PublicKey()), ssh.FingerprintSHA256(keys[1].PublicKey())}
+	if got := server.queriedKeys(); !slices.Equal(got, want) {
+		t.Errorf("the server was asked about the keys %q, want %q (the first key, then the second)", got, want)
+	}
+	if signatures != 2 {
+		t.Errorf("the security key was asked for %d signatures, want 2 (asking for the first key, then for the second)", signatures)
+	}
+}
+
+func TestLoginWithOneKeySaysTheSecurityKeySignedWithAnother(t *testing.T) {
+	server := startTestServer(t)
+	fakes, keys := newKeys(t, 2)
+
+	_, signatures, err := logIn(t, server, keys[:1], fakes[1])
+	if err == nil {
+		t.Fatal("Start logged in, though the security key signed with another key than the configured one")
+	}
+	if want := "signed with a different key than the configured one"; !strings.Contains(err.Error(), want) {
+		t.Errorf("Start error = %q, want it to say %q", err, want)
+	}
+	if notWant := "none of the configured keys"; strings.Contains(err.Error(), notWant) {
+		t.Errorf("Start error = %q, which says %q though there is only one configured key", err, notWant)
+	}
+	if signatures != 1 {
+		t.Errorf("the security key was asked for %d signatures, want 1", signatures)
+	}
+}
+
+func TestLoginWithoutASignatureLogsInWithTheFirstKey(t *testing.T) {
+	server := startOpenServer(t)
+	fakes, keys := newKeys(t, 2)
+
+	s, signatures, err := logIn(t, server, keys, fakes[1])
+	if err != nil {
+		t.Fatalf("Start: %v", err)
+	}
+	if s.Key() != keys[0] {
+		t.Errorf("Key() isn't the first of the Keys, though the server let the client in without a signature")
+	}
+	if signatures != 0 {
+		t.Errorf("the security key was asked for %d signatures, want none", signatures)
+	}
 }
 
 // within fails the test unless f returns within limit.
