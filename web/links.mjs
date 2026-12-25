@@ -1,5 +1,6 @@
 // What a link in the terminal opens.
 
+/** @param {string} hostname */
 function isLoopback(hostname) {
   return (
     hostname === "localhost" ||
@@ -12,6 +13,7 @@ function isLoopback(hostname) {
   );
 }
 
+/** @param {URL} url */
 function portOf(url) {
   if (url.port !== "") {
     return url.port;
@@ -19,10 +21,14 @@ function portOf(url) {
   return url.protocol === "https:" ? "443" : "80";
 }
 
-// resolveLink returns the URL that a link to uri opens, or null if it opens
-// nothing. localhostURL, with {port} for the port, is where the browser
-// reaches the SSH server's localhost; without it, links to localhost open as
-// they are.
+/**
+ * resolveLink returns the URL that a link to uri opens, or null if it opens
+ * nothing. localhostURL, with {port} for the port, is where the browser
+ * reaches the SSH server's localhost; without it, links to localhost open as
+ * they are.
+ * @param {string} uri
+ * @param {string} [localhostURL]
+ */
 export function resolveLink(uri, localhostURL) {
   let url;
   try {
@@ -39,7 +45,11 @@ export function resolveLink(uri, localhostURL) {
   return url.href;
 }
 
-// openLink opens the URL that a link to uri resolves to in a new tab.
+/**
+ * openLink opens the URL that a link to uri resolves to in a new tab.
+ * @param {string} uri
+ * @param {string} [localhostURL]
+ */
 export function openLink(uri, localhostURL) {
   const resolved = resolveLink(uri, localhostURL);
   if (resolved === null) {

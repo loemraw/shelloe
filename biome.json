@@ -1,0 +1,28 @@
+{
+  "files": { "includes": ["**/*.js", "**/*.mjs", "**/*.cjs", "**/*.ts", "!web/vendor"] },
+  "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },
+  "assist": { "enabled": false },
+  "linter": {
+    "rules": {
+      "style": {
+        "noRestrictedImports": {
+          "level": "error",
+          "options": {
+            "patterns": [
+              {
+                "group": ["**/vendor/**", "@xterm/**"],
+                "message": "Only web/term.mjs knows xterm.js. Add what you need to its openTerminal."
+              }
+            ]
+          }
+        }
+      }
+    }
+  },
+  "overrides": [
+    {
+      "includes": ["web/term.mjs"],
+      "linter": { "rules": { "style": { "noRestrictedImports": "off" } } }
+    }
+  ]
+}

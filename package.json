@@ -1,0 +1,8 @@
+{
+  "private": true,
+  "description": "The tools that check the page's JavaScript. The page itself uses none of these.",
+  "devDependencies": {
+    "@biomejs/biome": "2.6.12",
+    "typescript": "7.1.2"
+  }
+}

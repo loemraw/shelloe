@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": true,
+    "noFallthroughCasesInSwitch": true,
+    "noImplicitOverride": true,
+    "noImplicitReturns": true,
+    "noUncheckedIndexedAccess": true,
+    "noUnusedLocals": true,
+    "noUnusedParameters": true,
+    "target": "es2024",
+    "module": "esnext",
+    "moduleResolution": "bundler",
+    "lib": ["es2024", "dom", "dom.iterable", "dom.asynciterable"],
+    "types": [],
+    // What scripts/vendor-xterm.py --types writes.
+    "paths": { "@xterm/*": ["./web/vendor/*.d.ts"] }
+  },
+  "include": ["types", "web", "devcopy"],
+  "exclude": ["web/vendor"]
+}
