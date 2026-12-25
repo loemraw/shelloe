@@ -223,6 +223,22 @@ func TestConfigIsServedAsJSON(t *testing.T) {
 	checkSecurityHeaders(t, response)
 }
 
+func TestConfigLeavesOutTheFilesTheKeysComeFrom(t *testing.T) {
+	config := validConfig(t)
+	config.KeyFile = "/server/keys.pub"
+	config.HostKeyFile = "/server/host.pub"
+	handler, err := page.Handler(writeFiles(t, map[string]string{"index.html": "x"}), config, page.Font{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	_, body := get(t, server, "GET", "/config.json", nil)
+	if bytes.Contains(body, []byte("/server/")) {
+		t.Errorf("config.json = %s, want no path of a file on the server", body)
+	}
+}
+
 func TestConfigJSONTakesPrecedenceOverAFile(t *testing.T) {
 	config := validConfig(t)
 	dir := writeFiles(t, map[string]string{"index.html": "x", "config.json": `{"user":"mallory"}`})

@@ -52,6 +52,10 @@ type Config struct {
 	HostKey      string   `json:"hostKey"`                // the SSH server's host key, an authorized_keys line
 	Command      string   `json:"command,omitempty"`      // the command to run instead of the login shell; "" runs the login shell
 	LocalhostURL string   `json:"localhostURL,omitempty"` // where the browser reaches the SSH server's localhost ports, with {port} for the port; "" opens links to localhost as they are
+
+	// The files that Keys and HostKey come from, which Handler's errors name; "" for none. The page doesn't get them.
+	KeyFile     string `json:"-"`
+	HostKeyFile string `json:"-"`
 }
 
 // Font is the terminal's typeface: a font file for each style.
@@ -109,10 +113,10 @@ func Handler(dir string, config Config, font Font) (http.Handler, error) {
 		return nil, errors.New("page: the user is empty")
 	}
 	if err := checkKeys(config.Keys); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("page: %w", inFile(config.KeyFile, err))
 	}
 	if _, _, _, _, err := ssh.ParseAuthorizedKey([]byte(config.HostKey)); err != nil {
-		return nil, fmt.Errorf("page: host key: %w", err)
+		return nil, fmt.Errorf("page: host key: %w", inFile(config.HostKeyFile, err))
 	}
 	if config.LocalhostURL != "" {
 		if err := checkLocalhostURL(config.LocalhostURL); err != nil {
@@ -140,26 +144,34 @@ func Handler(dir string, config Config, font Font) (http.Handler, error) {
 	return &handler{files: files, fonts: fonts, config: encoded}, nil
 }
 
+// inFile returns err with the file it's about in front, if there's one.
+func inFile(file string, err error) error {
+	if file == "" {
+		return err
+	}
+	return fmt.Errorf("%s: %w", file, err)
+}
+
 // checkKeys returns an error that says what's wrong with keys, or nil if
 // they are one or more different security keys for one site.
 func checkKeys(keys []string) error {
 	if len(keys) == 0 {
-		return errors.New("page: no key can log in: give at least one")
+		return errors.New("no key can log in: give at least one")
 	}
 	parsed := make([]*securitykey.Key, len(keys))
 	for i, line := range keys {
 		key, err := securitykey.ParseKey([]byte(line))
 		if err != nil {
-			return fmt.Errorf("page: key %d: %w", i+1, err)
+			return fmt.Errorf("key %d: %w", i+1, err)
 		}
 		for j, earlier := range parsed[:i] {
 			if bytes.Equal(key.PublicKey().Marshal(), earlier.PublicKey().Marshal()) {
-				return fmt.Errorf("page: keys %d and %d are the same key", j+1, i+1)
+				return fmt.Errorf("keys %d and %d are the same key", j+1, i+1)
 			}
 		}
 		parsed[i] = key
 		if key.RPID() != parsed[0].RPID() {
-			return fmt.Errorf("page: key %d is for the site %q, and key 1 for %q; the page serves one site",
+			return fmt.Errorf("key %d is for the site %q, and key 1 for %q; the page serves one site",
 				i+1, key.RPID(), parsed[0].RPID())
 		}
 	}

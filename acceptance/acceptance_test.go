@@ -439,8 +439,8 @@ func TestSttySizeFollowsTheWindow(t *testing.T) {
 }
 
 // 12. shelloe without a required flag exits with a message listing the required
-// ones. With a missing file, a -web directory without index.html, or a font that
-// isn't one, it exits with a message naming the file.
+// ones. With a missing file, a -web directory without index.html, a font that
+// isn't one, or a key file it can't use, it exits with a message naming the file.
 func TestShelloeSaysWhatItCantStartWith(t *testing.T) {
 	binary := fromEnv(t, "SHELLOE_BIN", "the built shelloe program")
 	web := fromEnv(t, "SHELLOE_WEB", "the directory of the built page")
@@ -461,8 +461,8 @@ func TestShelloeSaysWhatItCantStartWith(t *testing.T) {
 	required := []string{"-web", "-target", "-origin", "-user", "-key", "-host-key"}
 
 	// run runs shelloe with flags, but without the flag omit and with change
-	// set to value, until it exits, and returns what it printed.
-	run := func(t *testing.T, omit, change, value string) string {
+	// set to value, until it exits, and returns what it printed and its exit status.
+	run := func(t *testing.T, omit, change, value string) (string, int) {
 		t.Helper()
 		var args []string
 		for name, v := range flags {
@@ -488,13 +488,14 @@ func TestShelloeSaysWhatItCantStartWith(t *testing.T) {
 		if err == nil {
 			t.Errorf("shelloe exited with status 0, want an error")
 		}
-		return output.String()
+		return output.String(), cmd.ProcessState.ExitCode()
 	}
 
 	for _, flag := range required {
 		t.Run("without "+flag, func(t *testing.T) {
 			// The usage that follows the message has a line for every flag.
-			message, _, _ := strings.Cut(run(t, flag, "", ""), "Usage of")
+			output, _ := run(t, flag, "", "")
+			message, _, _ := strings.Cut(output, "Usage of")
 			for _, name := range required {
 				if !regexp.MustCompile(`(^|[^\w-])` + name + `($|[^\w-])`).MatchString(message) {
 					t.Errorf("shelloe's message doesn't list the required flag %s:\n%s", name, message)
@@ -519,8 +520,38 @@ func TestShelloeSaysWhatItCantStartWith(t *testing.T) {
 		{"-font isn't a font", "-font", notAFont},
 	} {
 		t.Run(test.name, func(t *testing.T) {
-			if message := run(t, "", test.flag, test.path); !strings.Contains(message, test.path) {
+			if message, _ := run(t, "", test.flag, test.path); !strings.Contains(message, test.path) {
 				t.Errorf("shelloe's message doesn't name %s:\n%s", test.path, message)
+			}
+		})
+	}
+
+	otherSitesKey, err := securitykeytest.New("example.com", "https://example.com")
+	if err != nil {
+		t.Fatal(err)
+	}
+	line, otherSitesLine := browsertest.AuthorizedKeys(key)[0], browsertest.AuthorizedKeys(otherSitesKey)[0]
+	for _, test := range []struct {
+		name, flag, content string
+		says                string // what else the message has to say
+	}{
+		{"-key has a line that isn't a key", "-key", line + "not a key\n", "key 2"},
+		{"-key has no keys", "-key", "# no keys yet\n\n", ""},
+		{"-key has the same key twice", "-key", line + line, ""},
+		{"-key has keys for different sites", "-key", line + otherSitesLine, ""},
+		{"-host-key has no host key", "-host-key", "not a host key\n", ""},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			path := writeFile(t, "unusable", test.content)
+			message, status := run(t, "", test.flag, path)
+			if status != 2 {
+				t.Errorf("shelloe exited with status %d, want 2", status)
+			}
+			if !strings.Contains(message, path) {
+				t.Errorf("shelloe's message doesn't name %s:\n%s", path, message)
+			}
+			if !strings.Contains(message, test.says) {
+				t.Errorf("shelloe's message doesn't say that %s is the one it can't use:\n%s", test.says, message)
 			}
 		})
 	}
