@@ -1,5 +1,6 @@
 // What the page's scripts use but don't define: Go's wasm_exec.js, the client
-// in cmd/shelloe-wasm, and the config.json that internal/page serves.
+// in cmd/shelloe-wasm, the config.json that internal/page serves, and the
+// internals of xterm.js that web/term.mjs reads.
 
 declare class Go {
   importObject: WebAssembly.Imports;
@@ -37,3 +38,17 @@ declare const shelloe: {
     loggedIn?(fingerprint: string): void;
   }): Session;
 };
+
+// The hyperlink (OSC 8) that a cell of the terminal holds. xterm.js doesn't
+// publish these, so any version may change them.
+interface XtermCellInternals {
+  extended: { urlId: number };
+}
+
+interface XtermInternals {
+  _core: {
+    _oscLinkService: {
+      getLinkData(urlId: number | undefined): { uri: string } | undefined;
+    };
+  };
+}
