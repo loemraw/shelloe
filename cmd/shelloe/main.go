@@ -59,6 +59,8 @@ func main() {
 		HostKey:      strings.TrimSpace(string(hostKey)),
 		Command:      *command,
 		LocalhostURL: *localhostURL,
+		KeyFile:      *keyFile,
+		HostKeyFile:  *hostKeyFile,
 	}, page.Font{
 		Regular:    *fontFile,
 		Bold:       *boldFontFile,
