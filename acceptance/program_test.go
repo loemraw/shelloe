@@ -79,7 +79,7 @@ func startShelloe(t *testing.T, target string, hostKey ssh.PublicKey, keys []*se
 	if err != nil {
 		t.Fatal(err)
 	}
-	listen := freeAddress(t)
+	listen := sshdtest.FreeAddress(t)
 	_, port, err := net.SplitHostPort(listen)
 	if err != nil {
 		t.Fatal(err)
@@ -152,17 +152,6 @@ func (p *program) start(t *testing.T) {
 func (p *program) stop() {
 	p.cmd.Process.Kill()
 	<-p.exited
-}
-
-// freeAddress returns a 127.0.0.1 address whose port nothing listens on.
-func freeAddress(t *testing.T) string {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer listener.Close()
-	return listener.Addr().String()
 }
 
 // lockedBuffer is a bytes.Buffer that a program's output can go to while a test reads it.

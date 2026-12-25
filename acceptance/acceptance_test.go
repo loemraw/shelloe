@@ -27,6 +27,7 @@ import (
 
 	"github.com/loemraw/shelloe/internal/browsertest"
 	"github.com/loemraw/shelloe/internal/securitykey/securitykeytest"
+	"github.com/loemraw/shelloe/internal/sshdtest"
 )
 
 type keys = []*securitykeytest.Authenticator
@@ -326,6 +327,10 @@ func TestTextCopiedInTmuxReachesTheClipboard(t *testing.T) {
 	p.MoveMouse(left, y)
 	p.PressMouse(left, y, input.MouseButtonLeft, chromedp.ModifierNone)
 	p.DragMouse(right, y, chromedp.ModifierNone)
+	// Let go once tmux shows the selection, as a person would. With it, tmux shows
+	// the scroll position in the corner. If the release arrives together with the
+	// drag, tmux 3.5a copies the text but doesn't tell the terminal, whichever it is.
+	p.WaitForScreen("[0/")
 	p.ReleaseMouse(right, y, input.MouseButtonLeft, chromedp.ModifierNone)
 
 	var copied []string
@@ -443,7 +448,7 @@ func TestShelloeSaysWhatItCantStartWith(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	listen := freeAddress(t)
+	listen := sshdtest.FreeAddress(t)
 	flags := map[string]string{
 		"-listen":   listen,
 		"-web":      web,
