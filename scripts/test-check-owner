@@ -38,6 +38,9 @@ BASE = {
     "types/page.d.ts": "interface Page {\n  name: string;\n}\n",
     "README.md": "# shelloe\n",
     "package.nix": PACKAGE_NIX,
+    "DESIGN.md": "One plain message at a time.\n",
+    "look/look_test.go": GO_TEST,
+    "lint/look.grit": "engine biome(1.0)\n",
     "dev": "#!/bin/sh\n",
     "devcopy/Dockerfile": "FROM scratch\n",
     "scripts/check": "#!/bin/sh\n",
@@ -46,6 +49,7 @@ BASE = {
     "scripts/go-test": "#!/bin/sh\n",
     "scripts/test-dev": "#!/bin/sh\n",
     "scripts/test-check-owner": "#!/bin/sh\n",
+    "scripts/test-look": "#!/bin/sh\n",
     ".github/workflows/test.yml": "name: test\n",
     ".golangci.yml": 'version: "2"\n',
     "biome.json": "{}\n",
@@ -92,6 +96,12 @@ FLAGGED = [
         edited("internal/securitykey/securitykeytest/securitykeytest.go"),
         "internal/securitykey/securitykeytest/securitykeytest.go",
     ),
+    # How shelloe should look, and the pictures that show it.
+    ("DESIGN.md changed", edited("DESIGN.md"), "DESIGN.md"),
+    ("DESIGN.md deleted", {"DESIGN.md": None}, "DESIGN.md"),
+    ("a test of look/ changed", edited("look/look_test.go"), "look/look_test.go"),
+    ("a file added to look/", {"look/more_test.go": GO_TEST}, "look/more_test.go"),
+    ("a file moved out of look/", {"look/look_test.go": None, "e2e/look_test.go": GO_TEST}, "look/look_test.go"),
     # The CI workflows, and ./dev check itself.
     ("a CI workflow changed", edited(".github/workflows/test.yml"), ".github/workflows/test.yml"),
     ("a CI workflow added", {".github/workflows/more.yaml": "name: more\n"}, ".github/workflows/more.yaml"),
@@ -107,8 +117,13 @@ FLAGGED = [
             "scripts/go-test",
             "scripts/test-dev",
             "scripts/test-check-owner",
+            "scripts/test-look",
         ]
     ],
+    # The style check's rules, wherever they are.
+    ("a style rule changed", edited("lint/look.grit"), "lint/look.grit"),
+    ("a style rule deleted", {"lint/look.grit": None}, "lint/look.grit"),
+    *[(f"{path} added", {path: "engine biome(1.0)\n"}, path) for path in ["lint/more.grit", "web/more.grit", "more.grit"]],
     # The configuration of a check, under any name its tool reads.
     *[(f"{path} changed", edited(path, "\n"), path) for path in [".golangci.yml", "biome.json", "tsconfig.json", "package.json"]],
     *[

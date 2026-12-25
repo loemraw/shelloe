@@ -2,8 +2,7 @@
 # test-look checks the tools that show and guard how shelloe looks: ./dev shots
 # takes a picture of every state and notices a page that goes wrong, and
 # ./dev check web rejects a color, size or font stated outside the variables.
-# It breaks the page in temporary checkouts of the current files, one way in
-# each, and runs them side by side.
+# It works in temporary checkouts of the current files, and runs them side by side.
 set -u
 
 states="loading touch-login shell output tmux touch-sign refused unreachable lost ended not-loaded stopped"
@@ -164,34 +163,70 @@ test_page_problem() {
 
 # 3. The style check rejects a color, size or font written outside the variables, and names the file.
 
-# plant <file> <code> adds the code to the end of the checkout's file.
+# plant <file> <code> writes the code to a new file in the checkout.
 plant() {
-  printf '\n%s\n' "$2" >>"$checkout/$1"
+  printf '%s\n' "$2" >"$checkout/$1"
+}
+
+# plant_harmless adds code that the style check has to let through. It states no
+# color, size or font of the page's look, though some of it resembles one.
+plant_harmless() {
+  plant web/harmless.css '#terminal {
+  color: inherit;
+  font-family: inherit;
+  font-size: inherit;
+  font-style: italic;
+  border-collapse: collapse;
+  background-image: url("picture.png");
+}'
+  plant web/harmless.mjs 'document.body.style.color = "inherit";
+document.body.style.fontSize = "inherit";
+document.body.style.fontFamily = "inherit";
+export const computed = { fontSize: innerWidth };
+export const canvas = document.createElement("canvas");
+export const feed = document.querySelector("#feed");
+export const issue = "issue #123";
+export const terminalSize = { width: 80, height: 24 };'
 }
 
 test_style_passes() {
-  new_copy style-unchanged
-  dev check web || problem "./dev check web failed on the unchanged page" "$log"
+  new_copy style-passes
+  plant_harmless
+  dev check web || problem "./dev check web failed, though the page is unchanged but for harmless.css and harmless.mjs, which state no color, size or font of its look" "$log"
 }
 
-# The code that test_style_rejects plants is fine but for its value, so it's the value that's rejected.
-test_style_passes_without_values() {
-  new_copy style-without-values
-  plant web/style.css $'#terminal {\n  color: inherit;\n  font-size: inherit;\n  font-family: inherit;\n}'
-  plant web/main.mjs $'document.body.style.color = "inherit";\ndocument.body.style.fontSize = "inherit";\ndocument.body.style.fontFamily = "inherit";'
-  plant web/main.mjs $'export const planted = { fontSize: innerWidth };'
-  dev check web || problem "./dev check web failed on code that states no color, size or font" "$log"
+# stray <file> <code> adds a file that states one value outside the variables.
+# The code is fine but for that, as harmless.css and harmless.mjs show.
+stray() {
+  plant "$1" "$2"
+  strays+=("$1")
 }
 
-# test_style_rejects <name> <file> <code> plants the code, which ./dev check web has to reject.
 test_style_rejects() {
-  new_copy "style-$1"
-  plant "$2" "$3"
+  local strays=() file
+  new_copy style-rejects
+  # The check may not name these: else it could name every file, whatever is in it.
+  plant_harmless
+  stray web/stray-color.css $'#terminal {\n  color: #123456;\n}'
+  stray web/stray-color-name.css $'#terminal {\n  color: red;\n}'
+  stray web/stray-size.css $'#terminal {\n  font-size: 13px;\n}'
+  stray web/stray-font.css $'#terminal {\n  font-family: monospace;\n}'
+  stray web/stray-color.mjs 'document.body.style.color = "#123456";'
+  stray web/stray-size.mjs 'document.body.style.fontSize = "13px";'
+  stray web/stray-size-number.mjs 'export const planted = { fontSize: 13 };'
+  stray web/stray-font.mjs 'document.body.style.fontFamily = "monospace";'
+
   if dev check web; then
-    problem "./dev check web passed, though $2 states a value outside the variables: $3"
-  elif ! grep -qF "$2" "$log"; then
-    problem "./dev check web failed without naming $2, which states a value outside the variables: $3" "$log"
+    problem "./dev check web passed, though these state values outside the variables: ${strays[*]}" "$log"
+    return
   fi
+  for file in "${strays[@]}"; do
+    grep -qF "$file" "$log" ||
+      problem "./dev check web didn't name $file, which states a value outside the variables: $(cat "$checkout/$file")"
+  done
+  for file in web/harmless.css web/harmless.mjs; do
+    ! grep -qF "$file" "$log" || problem "./dev check web named $file, which states no color, size or font of the page's look" "$log"
+  done
 }
 
 cd "$(dirname "$0")/.." || exit 1
@@ -224,15 +259,7 @@ in_background test_page_problem "error" not-loaded "$logged" "planted error 7391
 in_background test_page_problem "failed request" stopped "$failed" "/planted-request-7391"
 
 in_background test_style_passes
-in_background test_style_passes_without_values
-in_background test_style_rejects css-color web/style.css $'#terminal {\n  color: #123456;\n}'
-in_background test_style_rejects css-color-name web/style.css $'#terminal {\n  color: red;\n}'
-in_background test_style_rejects css-size web/style.css $'#terminal {\n  font-size: 13px;\n}'
-in_background test_style_rejects css-font web/style.css $'#terminal {\n  font-family: monospace;\n}'
-in_background test_style_rejects js-color web/main.mjs 'document.body.style.color = "#123456";'
-in_background test_style_rejects js-size web/main.mjs 'document.body.style.fontSize = "13px";'
-in_background test_style_rejects js-size-number web/main.mjs 'export const planted = { fontSize: 13 };'
-in_background test_style_rejects js-font web/main.mjs 'document.body.style.fontFamily = "monospace";'
+in_background test_style_rejects
 wait
 
 if [ -n "$(ls "$temporary/problems")" ]; then
