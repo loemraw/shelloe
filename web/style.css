@@ -1,10 +1,28 @@
+/* The page's look: every color, size and font it chooses. DESIGN.md says what it's judged by. */
+:root {
+  --background: #000;
+
+  --terminal-font: ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace;
+
+  --message-background: rgba(32, 32, 32, 0.95);
+  --message-color: #eee;
+  --message-font: system-ui, sans-serif;
+  --message-font-size: 15px;
+  --message-line-height: 1.4;
+  --message-max-width: 90vw;
+  --message-radius: 0.5rem;
+
+  --space: 1rem;
+  --space-small: 0.75rem;
+}
+
 html,
 body {
   width: 100%;
   height: 100%;
   margin: 0;
   overflow: hidden;
-  background: #000;
+  background: var(--background);
 }
 
 [hidden] {
@@ -18,17 +36,17 @@ body {
 
 #overlay {
   position: fixed;
-  top: 1rem;
+  top: var(--space);
   left: 50%;
   transform: translateX(-50%);
   z-index: 10;
   box-sizing: border-box;
-  max-width: 90vw;
-  padding: 0.75rem 1rem;
-  border-radius: 0.5rem;
-  background: rgba(32, 32, 32, 0.95);
-  color: #eee;
-  font: 15px/1.4 system-ui, sans-serif;
+  max-width: var(--message-max-width);
+  padding: var(--space-small) var(--space);
+  border-radius: var(--message-radius);
+  background: var(--message-background);
+  color: var(--message-color);
+  font: var(--message-font-size) / var(--message-line-height) var(--message-font);
   pointer-events: none;
 }
 
@@ -37,7 +55,7 @@ body {
 }
 
 #reconnect {
-  margin-top: 0.75rem;
+  margin-top: var(--space-small);
   font: inherit;
   pointer-events: auto;
 }

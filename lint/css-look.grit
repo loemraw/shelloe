@@ -1,0 +1,34 @@
+engine biome(1.0)
+language css
+
+// Colors, sizes and fonts belong in the variables of web/style.css, and every
+// other declaration names one with var().
+//
+// The only way past this check is a suppression, which needs the owner. So it
+// looks for colors and fonts only where CSS takes them.
+CssGenericProperty(name = $name, value = $value) where {
+  $name <: not r"--.*",
+  or {
+    // Something other than var(), url(), quoted text, 0, 50% or 100%, a plain
+    // number, a time or an angle, and words: a size such as 15px, or #fff.
+    $value <: not r"(?i)(?:var\(--[\w-]+\)|url\([^)]*\)|\"[^\"]*\"|'[^']*'|-?(?:0|50|100)%|-?(?:\d*\.)?\d+(?:ms|s|fr|deg|turn|x)?\b|[a-z-]+|[\s,/()+*-])*",
+    // A color function with a number in it: rgb(0 0 0).
+    $value <: r"(?is).*\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(\s*[\d.].*",
+    // A gradient between colors by name: linear-gradient(red, blue).
+    $value <: r"(?is).*gradient\((?:.*[\s,(])?(?:black|white|gr[ae]y|silver|red|orange|gold|yellow|green|lime|olive|teal|cyan|aqua|blue|navy|purple|magenta|fuchsia|maroon|pink|brown|tomato)\b.*",
+    // A color by name, or a width such as thin, in a property that takes one.
+    and {
+      $name <: r"(?i)(?:(?:.*-)?color|fill|stroke|background|border(?:-(?:top|right|bottom|left|block|inline)(?:-(?:start|end))?)?|outline|column-rule|text-decoration|(?:box|text)-shadow)",
+      $value <: not r"(?i)(?:(?:var|url|[a-z-]*gradient|color-mix|rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(.*\)|\"[^\"]*\"|-?[\d.]+%?|(?:none|transparent|currentcolor|inherit|initial|unset|revert|revert-layer|auto|solid|dashed|dotted|double|groove|ridge|inset|outset|hidden|wavy|underline|overline|line-through|left|right|top|bottom|center|cover|contain|fixed|local|scroll|repeat|repeat-x|repeat-y|no-repeat|space|round|border-box|padding-box|content-box|text)\b|[\s,/])*"
+    },
+    // A font by name, or the size of text as a number or a word.
+    and {
+      $name <: r"(?i)(?:font|font-family|font-size|line-height|letter-spacing|word-spacing)",
+      $value <: not r"(?i)(?:var\(--[\w-]+\)|(?:0|50%|100%)|(?:inherit|initial|unset|revert|revert-layer|normal|italic|oblique|bold)\b|[\s,/])*"
+    }
+  },
+  register_diagnostic(
+    span = $value,
+    message = "State this color, size or font as a variable at the top of web/style.css, and use it here with var()."
+  )
+}

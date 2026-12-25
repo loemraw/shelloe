@@ -1,9 +1,20 @@
 {
-  "files": { "includes": ["**/*.js", "**/*.mjs", "**/*.cjs", "**/*.ts", "!web/vendor"] },
+  "files": { "includes": ["**/*.js", "**/*.mjs", "**/*.cjs", "**/*.ts", "**/*.css", "**/*.html", "!web/vendor"] },
+  "plugins": [
+    { "path": "./lint/css-look.grit", "includes": ["web/**"] },
+    { "path": "./lint/js-look.grit", "includes": ["web/**"] }
+  ],
   "formatter": { "indentStyle": "space", "indentWidth": 2, "lineWidth": 120 },
   "assist": { "enabled": false },
+  "html": {
+    "experimentalFullSupportEnabled": true,
+    "formatter": { "enabled": false },
+    "linter": { "enabled": true }
+  },
   "linter": {
     "rules": {
+      "complexity": { "noImportantStyles": "off" },
+      "nursery": { "noUndeclaredCustomProperties": "error" },
       "style": {
         "noRestrictedImports": {
           "level": "error",
@@ -23,6 +34,10 @@
     {
       "includes": ["web/term.mjs"],
       "linter": { "rules": { "style": { "noRestrictedImports": "off" } } }
+    },
+    {
+      "includes": ["**/*.html"],
+      "linter": { "rules": { "preset": "none", "style": { "noInlineStyles": "error" } } }
     }
   ]
 }

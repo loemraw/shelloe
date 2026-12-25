@@ -29,7 +29,7 @@ The page must be served from the security key's site (its rpID), over HTTPS or o
 
 ## Working on it
 
-With Docker running, `./dev up` starts shelloe with an SSH server and a fake security key, and prints its address. `./dev check` runs every check. `AGENTS.md` has the rest.
+With Docker running, `./dev up` starts shelloe with an SSH server and a fake security key, and prints its address. `./dev check` checks it. `AGENTS.md` has the rest.
 
 ## With Nix
 

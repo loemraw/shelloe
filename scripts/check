@@ -1,5 +1,8 @@
 #!/usr/bin/env bash
-# Runs one part of ./dev check, inside its container: scripts/check go|web|e2e|acceptance|setup.
+# Runs one part of ./dev check, inside its container:
+#
+#     scripts/check go|web|e2e|acceptance|setup|shots [state]
+#
 # Every step of the part runs, also after one that failed.
 set -uo pipefail
 cd "$(dirname "$0")/.." || exit
@@ -45,7 +48,7 @@ xterm_version() {
 
 unit_tests() {
   local packages
-  packages=$(go list ./... | grep -vxE "$module/(e2e|acceptance)") || return
+  packages=$(go list ./... | grep -vxE "$module/(e2e|acceptance|look)") || return
   scripts/go-test $packages
 }
 
@@ -68,12 +71,15 @@ case ${1-} in
   e2e | acceptance)
     step "go test ./$1" scripts/go-test "./$1"
     ;;
+  shots)
+    step "a picture of each state" env SHELLOE_STATE="${2-}" scripts/go-test ./look
+    ;;
   setup)
     # The part's other half, scripts/test-dev, needs Docker, so ./dev runs it itself.
     step "the owner check" scripts/test-check-owner
     ;;
   *)
-    echo "usage: scripts/check go|web|e2e|acceptance|setup" >&2
+    echo "usage: scripts/check go|web|e2e|acceptance|setup|shots [state]" >&2
     exit 2
     ;;
 esac

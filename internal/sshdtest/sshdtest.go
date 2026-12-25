@@ -139,12 +139,11 @@ func FreeAddress(t *testing.T) string {
 		// Starts at the process ID, so that tests in another process get other ports.
 		port := 10_000 + (os.Getpid()*100+int(addresses.Add(1)))%20_000
 		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
-		listener, err := net.Listen("tcp", address)
-		if err != nil {
+		// Listening would tell too, but a program that another test starts just
+		// then has a copy of the socket for a moment, which keeps the port taken.
+		if conn, err := net.DialTimeout("tcp", address, time.Second); err == nil {
+			conn.Close()
 			continue
-		}
-		if err := listener.Close(); err != nil {
-			t.Fatal(err)
 		}
 		return address
 	}

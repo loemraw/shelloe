@@ -14,7 +14,7 @@ import { resolveLink } from "./links.mjs";
  * @typedef {{ text: string, range: IBufferRange, urlId?: number | undefined }} Link
  */
 
-const systemFonts = 'ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace';
+const systemFonts = getComputedStyle(document.documentElement).getPropertyValue("--terminal-font");
 
 // The add-on copies only for the selection "c". tmux sends "", the terminal's
 // default, and a browser has one clipboard, for that and for lists like "pc".
