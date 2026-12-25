@@ -1,0 +1,157 @@
+#!/usr/bin/env bash
+# test-dev checks ./dev up on this machine: a copy is reachable from this
+# machine only, and copies from two checkouts run side by side. It starts one
+# from each of two temporary checkouts of the current files, and removes only
+# what it started.
+set -u
+
+fail() {
+  echo "test-dev: $*" >&2
+  exit 1
+}
+
+# labelled <checkout> prints what Docker has for the checkout, one "<kind> <id>" a line.
+labelled() {
+  local filter="label=shelloe.checkout=$1"
+  docker ps -aq --filter "$filter" | sed 's/^/container /'
+  docker network ls -q --filter "$filter" | sed 's/^/network /'
+  docker volume ls -q --filter "$filter" | sed 's/^/volume /'
+}
+
+remove_leftovers() {
+  labelled "$1" | while read -r kind id; do
+    case $kind in
+      container) docker rm -fv "$id" ;;
+      network) docker network rm "$id" ;;
+      volume) docker volume rm "$id" ;;
+    esac
+  done
+}
+
+cleanup() {
+  local checkout
+  for checkout in "$temporary/one" "$temporary/two"; do
+    if [ -x "$checkout/dev" ]; then
+      (cd "$checkout" && ./dev down) >/dev/null 2>&1
+    fi
+    remove_leftovers "$checkout" >/dev/null
+  done
+  rm -rf "$temporary" || echo "test-dev: couldn't remove all of $temporary" >&2
+}
+
+# make_checkout <directory> makes a checkout of the current files, committed or not.
+make_checkout() {
+  mkdir "$1" || return 1
+  git ls-files -z --cached --others --exclude-standard |
+    while IFS= read -r -d '' file; do
+      # git still lists a file that was deleted but not committed.
+      if [ -e "$file" ] || [ -L "$file" ]; then printf '%s\0' "$file"; fi
+    done |
+    COPYFILE_DISABLE=1 tar --null -cf - -T - | tar -xf - -C "$1" || return 1
+  (
+    cd "$1" && git init -q && git add -A &&
+      git -c user.name=test-dev -c user.email=test-dev@localhost -c commit.gpgsign=false \
+        -c core.hooksPath=/dev/null commit -qm "The files to test"
+  )
+}
+
+# start <checkout> starts the checkout's copy, and sets address to what it printed.
+start() {
+  local lines
+  (cd "$1" && ./dev up) >"$1.address" || fail "./dev up failed in $1"
+  address=$(cat "$1.address")
+  lines=$(wc -l <"$1.address")
+  if [ "$lines" -ne 1 ] || ! [[ $address =~ ^http://localhost:[0-9]+/$ ]]; then
+    fail "./dev up wrote this to stdout, want one line like http://localhost:49152/:
+$address"
+  fi
+}
+
+# expect_page <address> <when> fails unless shelloe's page is at the address.
+expect_page() {
+  local body
+  body=$(curl -fsS --noproxy '*' --max-time 10 "$1") || fail "$1 doesn't answer $2"
+  case $body in
+    *shelloe*) ;;
+    *) fail "$1 answers $2, but not with shelloe's page: $body" ;;
+  esac
+}
+
+# expect_only_this_machine <checkout> <address> fails if the checkout's
+# containers listen anywhere but on 127.0.0.1, or don't serve the address.
+expect_only_this_machine() {
+  local port containers container ports published="" ip
+  port=${2##*:}
+  port=${port%/}
+  containers=$(docker ps -q --filter "label=shelloe.checkout=$1")
+  [ -n "$containers" ] || fail "no running container has the label shelloe.checkout=$1, though ./dev up started a copy there"
+
+  for container in $containers; do
+    if [ "$(docker inspect -f '{{.HostConfig.NetworkMode}}' "$container")" = host ]; then
+      fail "the container $container of $1 uses the host's network, so the network can reach every port it opens"
+    fi
+    ports=$(docker port "$container") || fail "couldn't read the ports of the container $container"
+    if [ -n "$ports" ] && grep -v -e '-> 127\.0\.0\.1:[0-9]*$' <<<"$ports" >&2; then
+      fail "the container $container of $1 publishes the ports above beyond 127.0.0.1"
+    fi
+    published="$published$ports"$'\n'
+  done
+  grep -q -e "-> 127\.0\.0\.1:$port\$" <<<"$published" || fail "$2 isn't published by a container labelled shelloe.checkout=$1"
+
+  # And try it, at every other address this machine has.
+  for ip in $({ ifconfig -a || ip -4 addr; } 2>/dev/null |
+    sed -nE 's/.*inet (addr:)?([0-9.]+).*/\2/p' | grep -v '^127\.'); do
+    curl -s -o /dev/null --noproxy '*' --max-time 3 "http://$ip:$port/"
+    case $? in
+      7 | 28) ;; # refused, or no answer
+      *) fail "the copy also answers on http://$ip:$port/, which the network can reach; want 127.0.0.1 only" ;;
+    esac
+  done
+}
+
+# stop <checkout> stops the checkout's copy, and checks that nothing of it is left.
+stop() {
+  local left
+  (cd "$1" && ./dev down) || fail "./dev down failed in $1"
+  left=$(labelled "$1")
+  [ -z "$left" ] || fail "./dev down left these in Docker, with the label shelloe.checkout=$1:
+$left"
+}
+
+cd "$(dirname "$0")/.." || exit 1
+# Set when git runs this, from a hook; they would point git at this checkout.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
+[ -x ./dev ] || fail "there's no ./dev to test"
+for tool in docker git curl; do
+  command -v "$tool" >/dev/null || fail "$tool isn't installed"
+done
+docker info >/dev/null 2>&1 || fail "Docker isn't running: start it and try again"
+
+temporary=$(mktemp -d "${TMPDIR:-/tmp}/shelloe-test-dev.XXXXXX") || fail "couldn't make a temporary folder"
+# ./dev labels what it starts with the checkout's path, symlinks resolved.
+temporary=$(cd "$temporary" && pwd -P)
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+
+for name in one two; do
+  make_checkout "$temporary/$name" || fail "couldn't copy the current files to $temporary/$name"
+done
+
+start "$temporary/one"
+one=$address
+start "$temporary/two"
+two=$address
+[ "$one" != "$two" ] || fail "the copies of two checkouts have the same address, $one"
+
+expect_page "$one" "while two copies run"
+expect_page "$two" "while two copies run"
+expect_only_this_machine "$temporary/one" "$one"
+expect_only_this_machine "$temporary/two" "$two"
+
+stop "$temporary/one"
+expect_page "$two" "after ./dev down in the other checkout"
+stop "$temporary/two"
+stop "$temporary/two" # there's nothing to stop, which isn't an error
+
+echo "test-dev: two copies ran side by side, reachable from this machine only"

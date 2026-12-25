@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# check-shipped-page <directory> fails if the page in the directory holds
+# anything of the development copy's fake security key. Whoever trusts that
+# key's public key would let anyone in who opens the page.
+set -u
+
+# Every file of the fake security key contains this.
+marker=shelloe-dev-key
+
+fail() {
+  echo "check-shipped-page: $*" >&2
+  exit 1
+}
+
+[ $# -eq 1 ] || fail "usage: scripts/check-shipped-page <directory>"
+directory=$1
+[ -d "$directory" ] || fail "$directory isn't a directory, so there's no page to check"
+
+files=$(mktemp "${TMPDIR:-/tmp}/check-shipped-page.XXXXXX") || fail "couldn't make a temporary file"
+trap 'rm -f "$files"' EXIT
+# -L, because an installed page can be made of symlinks.
+find -L "$directory" -type f -print0 >"$files" || fail "couldn't read all of $directory"
+[ -s "$files" ] || fail "$directory has no files, so there's no page to check"
+
+found=0
+while IFS= read -r -d '' file; do
+  LC_ALL=C grep -qF -e "$marker" -- "$file"
+  case $? in
+    0)
+      echo "check-shipped-page: $file belongs to the fake security key: it contains $marker" >&2
+      found=1
+      ;;
+    1) ;;
+    *) fail "couldn't read $file" ;;
+  esac
+done <"$files"
+[ "$found" -eq 0 ] || fail "$directory must not ship the fake security key"
