@@ -13,6 +13,8 @@ import (
 
 	"golang.org/x/crypto/ssh"
 	"golang.org/x/crypto/ssh/agent"
+
+	"github.com/loemraw/shelloe/internal/browsertest"
 )
 
 // fakeServer is an SSH server in the test process. It hands each session to
@@ -134,8 +136,8 @@ func (server *fakeServer) nextSession(t *testing.T) *fakeSession {
 	select {
 	case s := <-server.sessions:
 		return s
-	case <-time.After(timeout):
-		t.Fatalf("no session started within %v", timeout)
+	case <-time.After(browsertest.Timeout):
+		t.Fatalf("no session started within %v", browsertest.Timeout)
 		return nil
 	}
 }
@@ -229,13 +231,13 @@ func (s *fakeSession) ExitSignal(name string) {
 func (s *fakeSession) waitForInput(t *testing.T, want []byte) []byte {
 	t.Helper()
 	var input []byte
-	if !poll(func() bool {
+	if !browsertest.Poll(func() bool {
 		s.mu.Lock()
 		defer s.mu.Unlock()
 		input = bytes.Clone(s.input)
 		return bytes.Contains(input, want)
 	}) {
-		t.Fatalf("the server didn't receive %q within %v; it received %q", want, timeout, input)
+		t.Fatalf("the server didn't receive %q within %v; it received %q", want, browsertest.Timeout, input)
 	}
 	return input
 }
@@ -250,11 +252,11 @@ func (s *fakeSession) size() (cols, rows int) {
 // waitForSize waits until the session's size satisfies ok, and returns it.
 func (s *fakeSession) waitForSize(t *testing.T, ok func(cols, rows int) bool) (cols, rows int) {
 	t.Helper()
-	if !poll(func() bool {
+	if !browsertest.Poll(func() bool {
 		cols, rows = s.size()
 		return ok(cols, rows)
 	}) {
-		t.Fatalf("the size didn't change as expected within %v; it's %d columns by %d rows", timeout, cols, rows)
+		t.Fatalf("the size didn't change as expected within %v; it's %d columns by %d rows", browsertest.Timeout, cols, rows)
 	}
 	return cols, rows
 }
