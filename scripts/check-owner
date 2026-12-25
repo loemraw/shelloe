@@ -25,6 +25,10 @@ OWNED = {
         "internal/securitykey/securitykeytest/",
         "internal/sshdtest/",
     ],
+    "How shelloe should look, and the pictures that show it": [
+        r"DESIGN\.md",
+        "look/",
+    ],
     "The CI workflows": [
         ".github/",
     ],
@@ -38,6 +42,7 @@ OWNED = {
     "The configuration of a check": [
         r"(.*/)?\.golangci\..*",
         r"(.*/)?\.?biome\.jsonc?",
+        r".*\.grit",  # Biome's plugins
         r"(.*/)?[jt]sconfig.*\.json",
         r"(.*/)?(package|package-lock|npm-shrinkwrap)\.json",
         r"(.*/)?\.npmrc",

@@ -8,16 +8,22 @@ Work here follows the `software-factory` skill. The owner merges every change; n
 
 - `./dev up` starts this checkout's development copy and prints its address: the real `shelloe` program and a real sshd, with a fake security key. Run it again after changing code; the address and the shell's home stay. Each checkout has its own copy, so several run at once.
 - `./dev reset` does the same with the shell's home as it was at first. `./dev down` removes the copy.
-- `./dev check` runs every check, as CI does. `./dev check <part>` runs one: `go`, `web` (the JavaScript), `e2e`, `acceptance` or `setup` (`./dev` itself, and the `owner` check). Logs, and pictures of the page from failed browser tests, are in `check-results/`.
+- `./dev shots` saves a picture of the page in each of its states, such as `refused`, in a normal and a small window, in `shots/`. `./dev shots <state>` does one.
+- `./dev check` runs every check, as CI does. `./dev check <part>` runs one: `go`, `web` (the page's files), `e2e`, `acceptance`, `shots` or `setup` (`./dev` itself, and the `owner` check). Logs, and pictures of the page, are in `check-results/`.
 - `./dev test <go test arguments>` runs chosen tests, like `./dev test -run TestPageOpens ./e2e`. Unlike `./dev check`, it lets tests skip.
 
 At the address, click "touch the fake security key" at each prompt to log in or sign, or open the page with `?touch=auto`. The home has a git repository, a long log, wide characters, a file of links, and tmux with the mouse on.
+
+## The look
+
+`DESIGN.md` says what shelloe should look like. After a change to the page, take the pictures before and after, look at them, and judge them by it. The states are in `look/look_test.go`: a new one that people can meet gets its pictures there.
 
 ## Boundaries
 
 Tools enforce these:
 
 - Only `web/term.mjs` imports xterm.js. Its version is in `scripts/vendor-xterm.json` alone.
+- Every color, size and font of the page is a variable at the top of `web/style.css`. Scripts read them from there.
 - The server, `cmd/shelloe`, relays encrypted bytes and never logs in, so it can't depend on `internal/session` or `internal/keyagent`.
 - Only tests and `devcopy/` use `securitykeytest` and `sshdtest`. Every file of the fake security key contains `shelloe-dev-key`, and none may be in `web/`, which ships.
 
@@ -25,13 +31,15 @@ Tools enforce these:
 
 - `acceptance/` uses the running program as people do. The tests are the owner's.
 - `e2e/` tests the page against a fake SSH server, for what a real one can't be made to do.
-- Both open the page with `internal/browsertest`.
+- `look/` takes the pictures for `./dev shots`.
+- All three open the page with `internal/browsertest`.
 
 ## What only the owner decides
 
 The `owner` check fails a PR that touches any of these:
 
 - the acceptance tests, and what they're made of: `internal/browsertest`, `internal/sshdtest` and `securitykeytest`
+- how shelloe should look, and the pictures that show it: `DESIGN.md` and `look/`
 - what checks the code: the CI workflows, `./dev check` and what it runs, and the tools' configuration
 - a Nix file, beyond `vendorHash`, since any other line can change which tests `nix build` runs
 
