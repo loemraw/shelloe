@@ -1,0 +1,21 @@
+engine biome(1.0)
+language css
+
+// Colors, sizes and fonts belong in the variables of web/style.css, and every
+// other declaration names one. Free of it: 0, 50% and 100%, times, plain
+// numbers such as a z-index, and words that aren't a color or a font.
+CssGenericProperty(name = $name, value = $value) where {
+  $name <: not r"--.*",
+  or {
+    $value <: not r"(?i)(?:var\(--[\w-]+\)|url\([^)]*\)|\"[^\"]*\"|-?(?:0|50|100)%|-?(?:\d*\.)?\d+(?:ms|s|fr|deg|turn)?\b|[a-z-]+|[\s,/()+*-])*",
+    $value <: r"(?is).*\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color|color-mix|light-dark|[a-z-]*gradient)\(.*",
+    and {
+      $name <: r"(?i)(?:(?:.*-)?color|background.*|fill|stroke|border.*|outline.*|.*-shadow|text-decoration.*|font.*|line-height|letter-spacing|word-spacing)",
+      $value <: not r"(?i)(?:var\(--[\w-]+\)|-?(?:0|50|100)%|0\b|(?:none|transparent|currentcolor|inherit|initial|unset|revert|normal|auto|solid|dashed|dotted|underline|inset|center|cover|contain|no-repeat)\b|[\s,/])*"
+    }
+  },
+  register_diagnostic(
+    span = $value,
+    message = "State this color, size or font as a variable at the top of web/style.css, and use it here with var()."
+  )
+}

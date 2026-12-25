@@ -1,0 +1,26 @@
+engine biome(1.0)
+language js
+
+// Colors, sizes and fonts belong in the variables of web/style.css, where a
+// script can read them with getComputedStyle. This finds them in any text,
+// and as the value of anything named after one, such as fontSize.
+or {
+  or { JsStringLiteralExpression(), JsTemplateChunkElement() } as $value where {
+    $value <: r"(?is).*(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix)\(|\d(?:px|r?em|ex|ch|pt|pc|cm|mm|in|[sld]?v(?:w|h|min|max|i|b))\b|\b(?:ui-)?(?:monospace|sans-serif|serif|system-ui)\b|^[\"']?(?:black|silver|gr[ae]y|white|maroon|red|purple|fuchsia|magenta|green|lime|olive|yellow|navy|blue|teal|aqua|cyan|orange|gold|pink|brown|tomato|canvas)[\"']?$|(?:^|[\"'`;{])\s*(?:color|background|font(?:-[a-z]+)?|line-height)\s*:).*"
+  },
+  or {
+    JsPropertyObjectMember(name = $name, $value),
+    JsAssignmentExpression(left = $name, right = $value),
+    JsVariableDeclarator(id = $name, initializer = JsInitializerClause(expression = $value)),
+    `$_.setProperty($name, $value)`
+  } where {
+    $name <: r"(?s)(?:.*[.\[\"'])?(?:\w*[cC]olor|\w*[bB]ackground|foreground|\w*[fF]ont(?:Family|Size|Weight|WeightBold|Style)?|\w*[lL]ine-?[hH]eight|\w*[lL]etter-?[sS]pacing|\w*[wW]idth|\w*[hH]eight|(?:margin|padding|border)[\w-]*|\w*[rR]adius|font-[a-z]+|[a-z-]+-(?:color|width|height|radius))[\"'\]]*",
+    $value <: r"(?s)(?:-?[\d.]+|[\"'].*|`[^$]*`)",
+    $value <: not r"(?:-?0|[\"'`](?:|0|-?(?:50|100)%|none|auto|normal|inherit|transparent|currentColor)[\"'`])"
+  }
+} where {
+  register_diagnostic(
+    span = $value,
+    message = "State this color, size or font as a variable at the top of web/style.css, and read it from there."
+  )
+}

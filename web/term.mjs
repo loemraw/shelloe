@@ -8,7 +8,7 @@ import { WebLinksAddon } from "./vendor/addon-web-links.mjs";
 
 /** @import { IBufferCellPosition, IBufferRange, ILink, ILinkProvider } from "./vendor/xterm.mjs" */
 
-const systemFonts = 'ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace';
+const systemFonts = getComputedStyle(document.documentElement).getPropertyValue("--terminal-font");
 
 // The add-on copies only for the selection "c". tmux sends "", the terminal's
 // default, and a browser has one clipboard, for that and for lists like "pc".
