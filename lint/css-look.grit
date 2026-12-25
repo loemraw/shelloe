@@ -4,8 +4,8 @@ language css
 // Colors, sizes and fonts belong in the variables of web/style.css, and every
 // other declaration names one with var().
 //
-// The only way past this check is a suppression, which needs the owner. So it
-// looks for colors and fonts only where CSS takes them.
+// The only way past this check is a suppression, so it looks for colors and
+// fonts only where CSS takes them.
 CssGenericProperty(name = $name, value = $value) where {
   $name <: not r"--.*",
   or {

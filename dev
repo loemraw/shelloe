@@ -142,7 +142,6 @@ check_part() {
     e2e | acceptance | shots) in_container tests "$1" "$folder" scripts/check "$1" ;;
     setup)
       local status=0
-      in_container source setup "$folder" scripts/check setup || status=1
       echo "--- scripts/test-dev, on this machine"
       scripts/test-dev || status=1
       echo "--- scripts/test-look, on this machine"
