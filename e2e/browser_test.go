@@ -1203,27 +1203,6 @@ func TestPageLeavesAPlainClickOnALinkToTheProgram(t *testing.T) {
 	}
 }
 
-func TestPageOpensNoOSC8LinkAndNeverAsks(t *testing.T) {
-	output := clearScreen +
-		"\x1b]8;;https://example.com/osc\x1b\\label\x1b]8;;\x1b\\\r\n" +
-		"\x1b]8;;https://example.com/behind\x1b\\https://example.com/shown\x1b]8;;\x1b\\"
-	p, _ := openPageWithOutput(t, pageOptions{initScript: recordOpens + recordConfirms}, output, "shown")
-
-	p.clickCell(0, 2, chromedp.ModifierShift)
-	// xterm.js activates the link itself on a plain click; its own handler would ask with confirm.
-	p.clickCell(0, 2, chromedp.ModifierNone)
-	// A label that is a web address opens as one.
-	p.clickCell(1, 5, chromedp.ModifierShift)
-
-	want := [][]string{{"https://example.com/shown", "_blank", "noopener,noreferrer"}}
-	if got := p.waitForOpened(len(want)); !slices.EqualFunc(got, want, slices.Equal) {
-		t.Errorf("the page opened %q, want %q", got, want)
-	}
-	if confirmed := evaluate[[]string](p, `window.__confirmed`); len(confirmed) != 0 {
-		t.Errorf("the page asked %q, want no question", confirmed)
-	}
-}
-
 func TestPageOpensTheLinkTheScreenShowsUnderThePointer(t *testing.T) {
 	// The pointer rests on row 0 off any link, so xterm.js keeps row 0's links
 	// while the program redraws it.
@@ -1555,6 +1534,212 @@ func TestPageResolvesWhereEachLinkOpens(t *testing.T) {
 				t.Errorf("resolveLink returned null, want %q", test.want)
 			case test.want != "" && *got != test.want:
 				t.Errorf("resolveLink returned %q, want %q", *got, test.want)
+			}
+		})
+	}
+}
+
+// reportShiftClicks has xterm.js take the system for macOS. Elsewhere, it
+// reports no Shift-click to the program, whatever the page does.
+const reportShiftClicks = `Object.defineProperty(navigator, "platform", { get: () => "MacIntel" });`
+
+// hyperlink returns label as a program prints it with address behind it, as an OSC 8 hyperlink.
+func hyperlink(address, label string) string {
+	return "\x1b]8;;" + address + "\x1b\\" + label + "\x1b]8;;\x1b\\"
+}
+
+func TestPageOpensAHyperlinkShiftClickedWithoutTellingTheProgram(t *testing.T) {
+	address := "https://example.com/a?b#c"
+	p, s := openPageWithOutput(t, pageOptions{initScript: recordOpens + reportShiftClicks},
+		trackMouse+clearScreen+hyperlink(address, "the-label"), "the-label")
+
+	p.clickCell(0, 5, chromedp.ModifierShift)
+
+	if before := p.typeMarker(s, "after-the-click"); bytes.Contains(before, []byte(mouseReport)) {
+		t.Errorf("the server received %q for the click, want no report of the mouse", before)
+	}
+	want := [][]string{{address, "_blank", "noopener,noreferrer"}}
+	if got := p.waitForOpened(len(want)); !slices.EqualFunc(got, want, slices.Equal) {
+		t.Errorf("the page opened %q, want %q", got, want)
+	}
+}
+
+func TestPageLeavesAPlainClickOnAHyperlinkToTheProgramAndNeverAsks(t *testing.T) {
+	p, s := openPageWithOutput(t, pageOptions{initScript: recordOpens + recordConfirms},
+		trackMouse+clearScreen+hyperlink("https://example.com/a", "the-label"), "the-label")
+
+	// xterm.js activates the link under the pointer on a plain click; its own handler would ask with confirm.
+	p.clickCell(0, 5, chromedp.ModifierNone)
+	// The press and the release of the primary button on column 6 of row 1.
+	s.waitForInput(t, []byte(mouseReport+"0;6;1M"))
+	s.waitForInput(t, []byte(mouseReport+"0;6;1m"))
+	p.typeMarker(s, "after-the-click")
+	if opened := p.opened(); len(opened) != 0 {
+		t.Errorf("the page opened %q for a plain click, want nothing", opened)
+	}
+	if confirmed := evaluate[[]string](p, `window.__confirmed`); len(confirmed) != 0 {
+		t.Errorf("the page asked %q, want no question", confirmed)
+	}
+}
+
+func TestPageOpensTheAddressBehindAHyperlinksLabel(t *testing.T) {
+	const address = "https://example.com/address"
+	tests := []struct {
+		name         string
+		output       string
+		localhostURL string
+		want         string
+	}{
+		{"a label that is another web address", hyperlink(address, "https://example.com/shown"), "", address},
+		// tmux closes a hyperlink only once it draws a cell without one.
+		{"tmux's, closed on the next row", "\x1b]8;id=tmux1;" + address + "\x1b\\the-label\r\n\x1b]8;;\x1b\\", "", address},
+		{"the server's localhost", hyperlink("http://localhost:5173/a?b#c", "the-label"),
+			"https://dev-{port}.example.com", "https://dev-5173.example.com/a?b#c"},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			p, s := openPageWithOutput(t, pageOptions{initScript: recordOpens, localhostURL: test.localhostURL},
+				clearScreen+test.output+"\r\nend", "end")
+
+			p.clickCell(0, 5, chromedp.ModifierShift)
+			p.typeMarker(s, "after-the-click")
+			want := [][]string{{test.want, "_blank", "noopener,noreferrer"}}
+			if got := p.waitForOpened(1); !slices.EqualFunc(got, want, slices.Equal) {
+				t.Errorf("the page opened %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestPageOpensNoHyperlinkButHTTPAndHTTPS(t *testing.T) {
+	const shown = "https://example.com/shown"
+	tests := []struct {
+		name           string
+		address, label string
+		want           [][]string
+	}{
+		{"a file", "file:///etc/hosts", "the-label", nil},
+		{"a script", "javascript:alert(1)", "the-label", nil},
+		{"a file whose label is a web address", "file:///etc/hosts", shown, [][]string{{shown, "_blank", "noopener,noreferrer"}}},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			p, s := openPageWithOutput(t, pageOptions{initScript: recordOpens}, clearScreen+hyperlink(test.address, test.label), test.label)
+
+			p.clickCell(0, 5, chromedp.ModifierShift)
+			p.typeMarker(s, "after-the-click")
+			if got := p.waitForOpened(len(test.want)); !slices.EqualFunc(got, test.want, slices.Equal) {
+				t.Errorf("the page opened %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
+func TestPageOpensAWrappedHyperlinkFromAnyOfItsRows(t *testing.T) {
+	tests := []struct {
+		name              string
+		pressed, released int // rows
+	}{
+		{"clicked on its second row", 1, 1},
+		{"pressed on one row and released on the next", 0, 1},
+		{"pressed on its last row and released on its first", 2, 0},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			p, s := openPageWithOutput(t, pageOptions{initScript: recordOpens}, "ready", "ready")
+			cols, _ := s.size()
+			address := "https://example.com/wrapped"
+			// It fills rows 0 and 1, and goes on into row 2.
+			p.writeAndWait(s, clearScreen+hyperlink(address, strings.Repeat("c", 2*cols)+"rest12345")+"\r\nend", "end")
+
+			x, y := p.pointAt(test.pressed, 5)
+			p.pressMouse(x, y, input.MouseButtonLeft, chromedp.ModifierShift)
+			x, y = p.charCenter(test.released, 3)
+			p.dragMouse(x, y, chromedp.ModifierShift)
+			p.releaseMouse(x, y, input.MouseButtonLeft, chromedp.ModifierShift)
+
+			want := [][]string{{address, "_blank", "noopener,noreferrer"}}
+			if got := p.waitForOpened(1); !slices.EqualFunc(got, want, slices.Equal) {
+				t.Errorf("the page opened %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestPageOpensAOneCharacterHyperlinkAtTheEndOfALine(t *testing.T) {
+	tests := []struct {
+		name string
+		col  func(cols int) int
+	}{
+		{"where the line's text ends", func(int) int { return 4 }},
+		{"in the last column", func(cols int) int { return cols - 1 }},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			p, s := openPageWithOutput(t, pageOptions{initScript: recordOpens}, "ready", "ready")
+			cols, _ := s.size()
+			col := test.col(cols)
+			address := "https://example.com/one-character"
+			p.writeAndWait(s, clearScreen+strings.Repeat("x", col)+hyperlink(address, "1")+"\r\nend", "end")
+
+			p.clickCell(0, col, chromedp.ModifierShift)
+			want := [][]string{{address, "_blank", "noopener,noreferrer"}}
+			if got := p.waitForOpened(1); !slices.EqualFunc(got, want, slices.Equal) {
+				t.Errorf("the page opened %q, want %q", got, want)
+			}
+		})
+	}
+}
+
+func TestPageOpensNothingWhenAHyperlinkClickIsReleasedOffTheHyperlink(t *testing.T) {
+	tests := []struct {
+		name     string
+		row, col int // where the click is released
+	}{
+		{"on the next hyperlink", 0, len("label-one")},
+		{"on plain text", 2, 5},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			output := clearScreen + hyperlink("https://example.com/one", "label-one") +
+				hyperlink("https://example.com/two", "label-two") + "\r\n\r\nplain text"
+			p, s := openPageWithOutput(t, pageOptions{initScript: recordOpens}, output, "plain text")
+
+			x, y := p.pointAt(0, 5)
+			p.pressMouse(x, y, input.MouseButtonLeft, chromedp.ModifierShift)
+			x, y = p.charCenter(test.row, test.col)
+			p.dragMouse(x, y, chromedp.ModifierShift)
+			p.releaseMouse(x, y, input.MouseButtonLeft, chromedp.ModifierShift)
+
+			p.typeMarker(s, "after-the-click")
+			if opened := p.opened(); len(opened) != 0 {
+				t.Errorf("the page opened %q, want nothing", opened)
+			}
+		})
+	}
+}
+
+func TestPageOpensTheHyperlinkTheScreenShowsUnderAStillPointer(t *testing.T) {
+	tests := []struct {
+		name    string
+		redrawn string
+		want    [][]string
+	}{
+		{"the same label with another address", hyperlink("https://example.com/new", "the-label"),
+			[][]string{{"https://example.com/new", "_blank", "noopener,noreferrer"}}},
+		{"the same text without an address", "the-label", nil},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			p, s := openPageWithOutput(t, pageOptions{initScript: recordOpens},
+				clearScreen+hyperlink("https://example.com/old", "the-label"), "the-label")
+			x, y := p.pointAt(0, 5)
+			p.writeAndWait(s, clearScreen+test.redrawn+"\r\nredrawn", "redrawn")
+
+			p.click(x, y, chromedp.ModifierShift)
+			p.typeMarker(s, "after-the-click")
+			if got := p.waitForOpened(len(test.want)); !slices.EqualFunc(got, test.want, slices.Equal) {
+				t.Errorf("the page opened %q, want %q", got, test.want)
 			}
 		})
 	}
