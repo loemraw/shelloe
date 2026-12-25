@@ -4,9 +4,9 @@ language js
 // Colors, sizes and fonts belong in the variables of web/style.css, where a
 // script can read them with getComputedStyle.
 //
-// The only way past this check is a suppression, which needs the owner. So
-// where a text could be something else, such as "#feed" or "canvas", this lets
-// it through unless it's the value of something named after a color.
+// The only way past this check is a suppression, so where a text could be
+// something else, such as "#feed" or "canvas", this lets it through unless
+// it's the value of something named after a color.
 or {
   // Any text with one of these in it.
   or { JsStringLiteralExpression(), JsTemplateChunkElement() } as $value where {

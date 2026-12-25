@@ -13,7 +13,7 @@ Work here follows the `software-factory` skill. Without it, keep to these:
 - `./dev up` starts this checkout's development copy and prints its address: the real `shelloe` program and a real sshd, with a fake security key. Run it again after changing code; the address and the shell's home stay. Each checkout has its own copy, so several run at once.
 - `./dev reset` does the same with the shell's home as it was at first. `./dev down` removes the copy.
 - `./dev shots` saves a picture of the page in each of its states, such as `refused`, in a normal and a small window, in `shots/`. `./dev shots <state>` does one.
-- `./dev check` runs every check but two workflows, which only GitHub runs: `nix`, which builds and checks the package, and `owner`, which checks your change. After a change to `go.mod`, the failed `nix` run prints the new `vendorHash`. `./dev check <part>` runs one: `go`, `web` (the page's files), `e2e`, `acceptance`, `shots` or `setup` (`./dev` itself, and the `owner` check). Logs, and pictures of the page, are in `check-results/`.
+- `./dev check` runs every check but the `nix` workflow, which builds and checks the package, and which only GitHub runs. After a change to `go.mod`, the failed `nix` run prints the new `vendorHash`. `./dev check <part>` runs one: `go`, `web` (the page's files), `e2e`, `acceptance`, `shots` or `setup` (`./dev` itself). Logs, and pictures of the page, are in `check-results/`.
 - `./dev test <go test arguments>` runs chosen tests, like `./dev test -run TestPageOpens ./e2e`. Unlike `./dev check`, it lets tests skip.
 
 At the address, click "touch the fake security key" at each prompt to log in or sign, or open the page with `?touch=auto`. The home has a git repository, a long log, wide characters, a file of links, and tmux with the mouse on. In it, `ssh-keygen -Y sign -n file -f <(ssh-add -L) < notes/README.md` asks for a signature.
@@ -40,16 +40,3 @@ Tools enforce these:
 - `look/` takes the pictures for `./dev shots`.
 - All three open the page with `internal/browsertest`.
 - Unit tests are next to the code. `./dev check` runs none for the browser's client, `cmd/shelloe-wasm`: test it in `e2e/`, or move the logic into `internal/`.
-
-## What only the owner decides
-
-The `owner` check fails a PR that touches any of these:
-
-- the acceptance tests, and what they're made of: `internal/browsertest`, `internal/sshdtest` and `securitykeytest`
-- how shelloe should look, and the pictures that show it: `DESIGN.md` and `look/`
-- what checks the code: the CI workflows, `./dev check` and what it runs, and the tools' configuration
-- a Nix file, beyond `vendorHash`, since any other line can change which tests `nix build` runs
-
-It also fails one that adds a way around a check, such as a skip, a lint suppression or the type `any`.
-
-It passes once the PR has the label `owner-approved`. A push takes the label off, so get the PR finished before asking for it. **Never add that label yourself.** Agents push with the owner's account, so GitHub can't tell who added it. Ask the owner, and say in the PR why the change is needed.

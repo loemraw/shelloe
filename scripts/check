@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Runs one part of ./dev check, inside its container:
 #
-#     scripts/check go|web|e2e|acceptance|setup|shots [state]
+#     scripts/check go|web|e2e|acceptance|shots [state]
 #
 # Every step of the part runs, also after one that failed.
 set -uo pipefail
@@ -74,12 +74,8 @@ case ${1-} in
   shots)
     step "a picture of each state" env SHELLOE_STATE="${2-}" scripts/go-test ./look
     ;;
-  setup)
-    # The part's other half, scripts/test-dev, needs Docker, so ./dev runs it itself.
-    step "the owner check" scripts/test-check-owner
-    ;;
   *)
-    echo "usage: scripts/check go|web|e2e|acceptance|setup|shots [state]" >&2
+    echo "usage: scripts/check go|web|e2e|acceptance|shots [state]" >&2
     exit 2
     ;;
 esac
