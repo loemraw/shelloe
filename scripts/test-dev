@@ -2,7 +2,8 @@
 # test-dev checks ./dev up on this machine: a copy is reachable from this
 # machine only, and copies from two checkouts run side by side. It starts one
 # from each of two temporary checkouts of the current files, and removes only
-# what it started.
+# what it started. It also checks that check-shipped-page would find the fake
+# security key, by having it look at a page that does hold the key.
 set -u
 
 fail() {
@@ -109,6 +110,34 @@ expect_only_this_machine() {
   done
 }
 
+# expect_key_found <address> <folder> downloads the scripts that the page at
+# the address loads into the new folder, and fails unless check-shipped-page
+# finds the fake security key in them.
+expect_key_found() {
+  local sources source count=0
+  mkdir "$2" || fail "couldn't make the folder $2"
+  curl -fsS --noproxy '*' --max-time 10 -o "$2.html" "$1" || fail "couldn't download $1"
+  # The src of each <script>, without its quotes.
+  sources=$(tr '\n' ' ' <"$2.html" |
+    grep -oiE "<script[^>]*[[:space:]]src=(\"[^\"]*\"|'[^']*'|[^[:space:]>]+)" |
+    sed -E "s/.*[[:space:]][sS][rR][cC]=//; s/^[\"']//; s/[\"']\$//")
+  [ -n "$sources" ] || fail "$1 loads no script, so not the fake security key either"
+  while IFS= read -r source; do
+    source=${source#.}
+    count=$((count + 1))
+    curl -fsS --noproxy '*' --max-time 10 -o "$2/$count.js" "$1${source#/}" ||
+      fail "couldn't download $source, which $1 loads"
+  done <<<"$sources"
+
+  scripts/check-shipped-page "$2" 2>"$2.log"
+  case $? in
+    1) ;;
+    0) fail "check-shipped-page doesn't find the fake security key in the scripts that $1 loads, so it wouldn't find it in a shipped page either:
+$sources" ;;
+    *) fail "check-shipped-page couldn't check the scripts that $1 loads: $(cat "$2.log")" ;;
+  esac
+}
+
 # stop <checkout> stops the checkout's copy, and checks that nothing of it is left.
 stop() {
   local left
@@ -148,10 +177,11 @@ expect_page "$one" "while two copies run"
 expect_page "$two" "while two copies run"
 expect_only_this_machine "$temporary/one" "$one"
 expect_only_this_machine "$temporary/two" "$two"
+expect_key_found "$one" "$temporary/scripts"
 
 stop "$temporary/one"
 expect_page "$two" "after ./dev down in the other checkout"
 stop "$temporary/two"
 stop "$temporary/two" # there's nothing to stop, which isn't an error
 
-echo "test-dev: two copies ran side by side, reachable from this machine only"
+echo "test-dev: two copies ran side by side, reachable from this machine only, and check-shipped-page finds their fake security key"

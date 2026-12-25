@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # check-shipped-page <directory> fails if the page in the directory holds
 # anything of the development copy's fake security key. Whoever trusts that
-# key's public key would let anyone in who opens the page.
+# key's public key would let anyone in who opens the page. It exits with
+# status 1 if it finds the key, and with 2 if it couldn't check.
 set -u
 
 # Every file of the fake security key contains this.
@@ -9,7 +10,7 @@ marker=shelloe-dev-key
 
 fail() {
   echo "check-shipped-page: $*" >&2
-  exit 1
+  exit 2
 }
 
 [ $# -eq 1 ] || fail "usage: scripts/check-shipped-page <directory>"
@@ -34,4 +35,4 @@ while IFS= read -r -d '' file; do
     *) fail "couldn't read $file" ;;
   esac
 done <"$files"
-[ "$found" -eq 0 ] || fail "$directory must not ship the fake security key"
+exit "$found"
