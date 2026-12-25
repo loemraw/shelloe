@@ -121,7 +121,13 @@ check_part() {
   case $1 in
     go | web) in_container source "$1" scripts/check "$1" ;;
     e2e | acceptance) in_container tests "$1" scripts/check "$1" ;;
-    setup) scripts/test-dev ;;
+    setup)
+      local status=0
+      in_container source setup scripts/check setup || status=1
+      echo "--- scripts/test-dev, on this machine"
+      scripts/test-dev || status=1
+      return "$status"
+      ;;
   esac
 }
 
