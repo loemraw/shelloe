@@ -11,7 +11,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,7 +39,7 @@ func Start(t *testing.T, authorizedKeys []byte) *Server {
 	}
 	dir := t.TempDir()
 
-	server := &Server{Addr: freeAddress(t), log: new(lockedBuffer)}
+	server := &Server{Addr: FreeAddress(t), log: new(lockedBuffer)}
 	configPath, hostKey, err := Configure(dir, server.Addr, authorizedKeys)
 	if err != nil {
 		t.Fatal(err)
@@ -126,15 +128,28 @@ HostKeyAlgorithms ssh-ed25519
 // Log returns what sshd has logged so far.
 func (s *Server) Log() string { return s.log.String() }
 
-// freeAddress returns a 127.0.0.1 address whose port nothing listens on.
-func freeAddress(t *testing.T) string {
+var addresses atomic.Int32 // how many FreeAddress has tried
+
+// FreeAddress returns an address that nothing listens on and no other test in
+// this process gets. Its port is below those that the system gives to outgoing
+// connections, one of which could take it before the test's server does.
+func FreeAddress(t *testing.T) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 100 {
+		// Starts at the process ID, so that tests in another process get other ports.
+		port := 10_000 + (os.Getpid()*100+int(addresses.Add(1)))%20_000
+		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		listener, err := net.Listen("tcp", address)
+		if err != nil {
+			continue
+		}
+		if err := listener.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return address
 	}
-	defer listener.Close()
-	return listener.Addr().String()
+	t.Fatal("found no free port")
+	return ""
 }
 
 // lockedBuffer is a bytes.Buffer that sshd's output can go to while a test reads it.
