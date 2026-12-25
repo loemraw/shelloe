@@ -57,7 +57,8 @@ buildGoModule {
     GOOS=js GOARCH=wasm go build -o shelloe.wasm ./cmd/shelloe-wasm
   '';
 
-  # Every package's tests, not only the server's. Those that need sshd or Chrome skip.
+  # Every package's tests, not only the server's. Those that need sshd or Chrome skip. acceptance/
+  # isn't in src: it needs both, and the installed program.
   nativeCheckInputs = [ openssh ];
   checkPhase = ''
     runHook preCheck

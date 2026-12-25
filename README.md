@@ -27,7 +27,9 @@ Shift-click a link to open it in a new tab: web addresses in the output, http an
 
 The page must be served from the security key's site (its rpID), over HTTPS or on localhost.
 
-Run the tests with `go test ./...`. Tests that need sshd or Chrome skip unless `SHELLOE_SSHD` (an sshd binary) and `SHELLOE_CHROME` (a Chrome binary) are set. The browser tests need xterm.js fetched first.
+## Working on it
+
+With Docker running, `./dev up` starts shelloe with an SSH server and a fake security key, and prints its address. `./dev check` runs every check. `AGENTS.md` has the rest.
 
 ## With Nix
 

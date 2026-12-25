@@ -1,0 +1,76 @@
+#!/usr/bin/env bash
+# Runs one part of ./dev check, inside its container: scripts/check go|web|e2e|acceptance.
+# Every step of the part runs, also after one that failed.
+set -uo pipefail
+cd "$(dirname "$0")/.." || exit
+
+module=github.com/loemraw/shelloe
+failed=0
+
+# step <what it checks> <command>... runs the command, and says how it went.
+step() {
+  local what=$1 output result=ok
+  shift
+  if ! output=$("$@" 2>&1); then
+    result=FAILED
+    failed=1
+  fi
+  printf -- '--- %s: %s\n' "$what" "$result"
+  [[ -z $output ]] || printf '%s\n' "$output"
+}
+
+formatted() {
+  local diff
+  diff=$(gofmt -d .)
+  [[ -z $diff ]] && return
+  printf '%s\n' "$diff" "Apply this diff, or run gofmt."
+  return 1
+}
+
+# The server relays encrypted bytes and never logs in, so nothing it's built from may.
+server_boundary() {
+  local dependencies
+  dependencies=$(go list -deps ./cmd/shelloe) || return
+  dependencies=$(grep -xE "$module/internal/(session|keyagent)" <<<"$dependencies") || return 0
+  printf '%s\n' "cmd/shelloe depends on these, directly or through another package:" "$dependencies"
+  return 1
+}
+
+# Neither package.json, its lockfile nor anything else gives xterm.js's version a second place.
+xterm_version() {
+  grep -rnE '@xterm/[a-z-]+("|@|/-/)[^,]*[0-9]+\.[0-9]' --exclude=vendor-xterm.json --exclude-dir=vendor . || return 0
+  echo "Remove these: scripts/vendor-xterm.json alone holds the version, also for the types."
+  return 1
+}
+
+unit_tests() {
+  local packages
+  packages=$(go list ./... | grep -vxE "$module/(e2e|acceptance)") || return
+  scripts/go-test $packages
+}
+
+case ${1-} in
+  go)
+    step "gofmt" formatted
+    step "go vet" go vet ./...
+    step "go vet, for the client" env GOOS=js GOARCH=wasm go vet ./cmd/shelloe-wasm
+    step "golangci-lint" golangci-lint run
+    step "golangci-lint, for the client" env GOOS=js GOARCH=wasm golangci-lint run ./cmd/shelloe-wasm
+    step "the server never logs in" server_boundary
+    step "go test" unit_tests
+    ;;
+  web)
+    step "tsc" tsc --project . --pretty false
+    step "biome" biome check --error-on-warnings --max-diagnostics=none
+    step "xterm.js's version is in one place" xterm_version
+    step "web/ has no fake security key" scripts/check-shipped-page web
+    ;;
+  e2e | acceptance)
+    step "go test ./$1" scripts/go-test "./$1"
+    ;;
+  *)
+    echo "usage: scripts/check go|web|e2e|acceptance" >&2
+    exit 2
+    ;;
+esac
+exit "$failed"

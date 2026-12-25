@@ -1,4 +1,4 @@
-// Package sshdtest runs OpenSSH's sshd for tests.
+// Package sshdtest runs OpenSSH's sshd for tests, and configures it for the development copy.
 package sshdtest
 
 import (
@@ -37,44 +37,12 @@ func Start(t *testing.T, authorizedKeys []byte) *Server {
 	}
 	dir := t.TempDir()
 
-	hostPublicKey, hostPrivateKey, err := ed25519.GenerateKey(rand.Reader)
+	server := &Server{Addr: freeAddress(t), log: new(lockedBuffer)}
+	configPath, hostKey, err := Configure(dir, server.Addr, authorizedKeys)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hostKey, err := ssh.NewPublicKey(hostPublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hostKeyPEM, err := ssh.MarshalPrivateKey(hostPrivateKey, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	hostKeyPath := filepath.Join(dir, "ssh_host_ed25519_key")
-	if err := os.WriteFile(hostKeyPath, pem.EncodeToMemory(hostKeyPEM), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	authorizedKeysPath := filepath.Join(dir, "authorized_keys")
-	if err := os.WriteFile(authorizedKeysPath, authorizedKeys, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	server := &Server{Addr: freeAddress(t), HostKey: hostKey, log: new(lockedBuffer)}
-	config := fmt.Sprintf(`ListenAddress %s
-HostKey %s
-AuthorizedKeysFile %s
-PidFile none
-StrictModes no
-LogLevel DEBUG1
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-PubkeyAcceptedAlgorithms +webauthn-sk-ecdsa-sha2-nistp256@openssh.com
-PubkeyAuthOptions verify-required
-HostKeyAlgorithms ssh-ed25519
-`, server.Addr, hostKeyPath, authorizedKeysPath)
-	configPath := filepath.Join(dir, "sshd_config")
-	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	server.HostKey = hostKey
 
 	cmd := exec.Command(sshd, "-D", "-e", "-f", configPath)
 	cmd.Stdout = server.log
@@ -112,6 +80,47 @@ HostKeyAlgorithms ssh-ed25519
 		case <-time.After(50 * time.Millisecond):
 		}
 	}
+}
+
+// Configure writes into dir the files for an sshd on address that lets in
+// authorizedKeys: a new host key, authorized_keys and sshd_config. It returns
+// sshd_config's path and the host key.
+func Configure(dir, address string, authorizedKeys []byte) (configPath string, hostKey ssh.PublicKey, err error) {
+	hostPublicKey, hostPrivateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return "", nil, err
+	}
+	hostKey, err = ssh.NewPublicKey(hostPublicKey)
+	if err != nil {
+		return "", nil, err
+	}
+	hostKeyPEM, err := ssh.MarshalPrivateKey(hostPrivateKey, "")
+	if err != nil {
+		return "", nil, err
+	}
+	hostKeyPath := filepath.Join(dir, "ssh_host_ed25519_key")
+	if err := os.WriteFile(hostKeyPath, pem.EncodeToMemory(hostKeyPEM), 0o600); err != nil {
+		return "", nil, err
+	}
+	authorizedKeysPath := filepath.Join(dir, "authorized_keys")
+	if err := os.WriteFile(authorizedKeysPath, authorizedKeys, 0o600); err != nil {
+		return "", nil, err
+	}
+
+	config := fmt.Sprintf(`ListenAddress %s
+HostKey %s
+AuthorizedKeysFile %s
+PidFile none
+StrictModes no
+LogLevel DEBUG1
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAcceptedAlgorithms +webauthn-sk-ecdsa-sha2-nistp256@openssh.com
+PubkeyAuthOptions verify-required
+HostKeyAlgorithms ssh-ed25519
+`, address, hostKeyPath, authorizedKeysPath)
+	configPath = filepath.Join(dir, "sshd_config")
+	return configPath, hostKey, os.WriteFile(configPath, []byte(config), 0o600)
 }
 
 // Log returns what sshd has logged so far.
