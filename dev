@@ -209,6 +209,9 @@ check() {
     printf '  ./dev check %s\n' "${failed[@]}"
     return 1
   fi
+  if [[ " ${parts[*]} " == *" shots "* ]]; then
+    echo "Only you can tell whether the page looks right: its pictures are in check-results/shots/."
+  fi
 }
 
 command=${1-}
