@@ -140,6 +140,8 @@ test_a_state_out_of_reach() {
   new_copy out-of-reach
   # The page stops before it does anything, and logs nothing.
   put_first web/main.mjs 'await new Promise(() => {});'
+  # The state never comes, so waiting for it as long as usual, 30 s, would show nothing more.
+  sed 's/^const timeout = .*/const timeout = 2 * time.Second/' "$temporary/clean/look/look_test.go" >"$checkout/look/look_test.go"
   if dev shots touch-login; then
     problem "./dev shots touch-login succeeded, though the page never asks for a touch" "$log"
   elif ! grep -q touch-login "$log"; then
