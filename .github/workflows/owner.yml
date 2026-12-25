@@ -1,0 +1,35 @@
+name: owner
+
+# pull_request_target runs the main branch's copy of this workflow, so a PR
+# can't pass by changing it. Nothing from the PR may run here.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+
+# The latest event has the latest labels, so its result has to come last.
+concurrency:
+  group: owner-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  owner:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the PR's commits, to read
+        run: git fetch origin "refs/pull/$NUMBER/head"
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+      - name: Check that the owner approved what only the owner decides
+        run: scripts/check-owner "$BASE" "$HEAD"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          OWNER_APPROVED: ${{ contains(github.event.pull_request.labels.*.name, 'owner-approved') }}
