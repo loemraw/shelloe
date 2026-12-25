@@ -5,6 +5,7 @@ import { Base64, BrowserClipboardProvider, ClipboardAddon } from "./vendor/addon
 import { FitAddon } from "./vendor/addon-fit.mjs";
 import { UnicodeGraphemesAddon } from "./vendor/addon-unicode-graphemes.mjs";
 import { WebLinksAddon } from "./vendor/addon-web-links.mjs";
+import { resolveLink } from "./links.mjs";
 
 const systemFonts = 'ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace';
 
@@ -19,6 +20,11 @@ class BrowserClipboard extends BrowserClipboardProvider {
 }
 
 function sameLink(a, b) {
+  // The rows a hyperlink wraps over share its id. One drawn again gets a new
+  // id, and is the same link if its address and place are.
+  if (a.urlId !== undefined && a.urlId === b.urlId) {
+    return true;
+  }
   return (
     a.text === b.text &&
     a.range.start.x === b.range.start.x &&
@@ -28,9 +34,9 @@ function sameLink(a, b) {
   );
 }
 
-// listenForLinkClicks calls onLink with the URI of the web link under the
-// pointer when the primary button clicks it with Shift held. webLinks is the
-// web-links add-on's link provider.
+// listenForLinkClicks calls onLink with the URI of the link under the pointer,
+// a hyperlink or a web address, when the primary button clicks it with Shift
+// held. webLinks is the web-links add-on's link provider.
 function listenForLinkClicks(element, terminal, webLinks, onLink) {
   let pressed = null;
 
@@ -60,15 +66,41 @@ function listenForLinkClicks(element, terminal, webLinks, onLink) {
     return fromStart && toEnd;
   }
 
-  function linkAt(cell) {
-    if (cell === null) {
+  // hyperlinkAt returns the hyperlink (OSC 8) that the cell holds, with its
+  // range on the cell's row, or null. xterm.js has no public way to read it, so
+  // this uses its internals. Its own finder misses a one-character label at
+  // the end of a line.
+  function hyperlinkAt(cell) {
+    const line = terminal.buffer.active.getLine(cell.y - 1);
+    const urlIdAt = (x) => line.getCell(x - 1)?.extended.urlId;
+    const urlId = urlIdAt(cell.x);
+    const uri = terminal._core._oscLinkService.getLinkData(urlId)?.uri;
+    // One that would open nothing, such as file:, mustn't hide a web address
+    // in its label.
+    if (uri === undefined || resolveLink(uri) === null) {
       return null;
     }
+    let start = cell.x;
+    while (urlIdAt(start - 1) === urlId) {
+      start--;
+    }
+    let end = cell.x;
+    while (urlIdAt(end + 1) === urlId) {
+      end++;
+    }
+    return { text: uri, urlId, range: { start: { x: start, y: cell.y }, end: { x: end, y: cell.y } } };
+  }
+
+  function webLinkAt(cell) {
     let links = [];
     webLinks.provideLinks(cell.y, (provided) => {
       links = provided ?? [];
     });
     return links.find((link) => rangeContains(link.range, cell)) ?? null;
+  }
+
+  function linkAt(cell) {
+    return cell === null ? null : (hyperlinkAt(cell) ?? webLinkAt(cell));
   }
 
   function press(event) {
@@ -111,9 +143,8 @@ export function openTerminal(element, fontFamily, onLink) {
   // xterm.js activates a link only on a click that reaches it, a plain click,
   // and that opens nothing: it's for the program, as in tmux with mouse on.
   const activate = () => {};
-  // Setting a handler stops xterm.js's own, which asks with confirm(). OSC 8
-  // links open nothing: xterm.js has no public way to tell which link a cell
-  // holds at the click, and its own record can be stale.
+  // Setting a handler for hyperlinks stops xterm.js's own, which asks with
+  // confirm().
   terminal.options.linkHandler = { activate };
   const fit = new FitAddon();
   terminal.loadAddon(fit);
