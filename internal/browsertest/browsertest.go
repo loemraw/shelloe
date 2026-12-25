@@ -4,6 +4,7 @@ package browsertest
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"crypto/ed25519"
 	"crypto/rand"
@@ -34,7 +35,7 @@ const (
 	KeyType = "sk-ecdsa-sha2-nistp256@openssh.com" // a security key's type, in an authorized_keys line
 	rpID    = "localhost"
 
-	Timeout = 30 * time.Second // how long a wait gives the page, also on a busy machine
+	Timeout = 10 * time.Second // how long a wait gives the page, if Options doesn't say
 	// tabTimeout limits a whole test's tab, so a browser that stops answering fails the test.
 	tabTimeout = 2 * time.Minute
 )
@@ -121,6 +122,7 @@ type Page struct {
 	ctx           context.Context
 	authenticator webauthn.AuthenticatorID
 	credentialID  []byte
+	timeout       time.Duration
 
 	mu       sync.Mutex
 	requests map[network.RequestID]string // each request's URL
@@ -135,6 +137,8 @@ type Options struct {
 	// The window's size in CSS pixels, and it has the focus, whichever other
 	// tabs are open. 0 leaves both to the browser.
 	Width, Height int
+
+	Timeout time.Duration // how long a wait gives the page; 0 means the constant Timeout
 }
 
 // Open opens the page at url in a new tab whose virtual authenticator holds
@@ -150,7 +154,7 @@ func Open(t *testing.T, url string, key *securitykeytest.Authenticator, options 
 	t.Cleanup(cancelTimeout)
 	ctx, cancelTab := chromedp.NewContext(timeoutCtx)
 	t.Cleanup(cancelTab)
-	p := &Page{t: t, ctx: ctx, requests: map[network.RequestID]string{}}
+	p := &Page{t: t, ctx: ctx, timeout: cmp.Or(options.Timeout, Timeout), requests: map[network.RequestID]string{}}
 	if err := chromedp.Listen(ctx, p.recordRequest); err != nil {
 		t.Fatalf("listening to the tab: %v", err)
 	}
@@ -255,7 +259,7 @@ func (p *Page) FailedRequests() []string {
 func (p *Page) Picture() []byte {
 	p.t.Helper()
 	var picture []byte
-	if !Poll(func() bool {
+	if !p.Poll(func() bool {
 		previous := picture
 		var err error
 		if picture, err = chromedp.Run(p.ctx, chromedp.CaptureScreenshot()); err != nil {
@@ -263,7 +267,7 @@ func (p *Page) Picture() []byte {
 		}
 		return bytes.Equal(picture, previous)
 	}) {
-		p.t.Fatalf("the page kept changing for %v", Timeout)
+		p.t.Fatalf("the page kept changing for %v", p.timeout)
 	}
 	return picture
 }
@@ -321,8 +325,13 @@ func randomBytes(t *testing.T, n int) []byte {
 }
 
 // Poll calls done every 50ms until it returns true or Timeout has passed, and reports whether it returned true.
-func Poll(done func() bool) bool {
-	deadline := time.Now().Add(Timeout)
+func Poll(done func() bool) bool { return pollFor(Timeout, done) }
+
+// Poll is like the function Poll, with the page's own timeout.
+func (p *Page) Poll(done func() bool) bool { return pollFor(p.timeout, done) }
+
+func pollFor(timeout time.Duration, done func() bool) bool {
+	deadline := time.Now().Add(timeout)
 	for {
 		if done() {
 			return true
@@ -374,11 +383,11 @@ func (p *Page) Screen() string {
 func (p *Page) WaitForScreen(want string) string {
 	p.t.Helper()
 	var screen string
-	if !Poll(func() bool {
+	if !p.Poll(func() bool {
 		screen = p.Screen()
 		return strings.Contains(screen, want)
 	}) {
-		p.t.Fatalf("the screen didn't show %q within %v; it shows:\n%s", want, Timeout, screen)
+		p.t.Fatalf("the screen didn't show %q within %v; it shows:\n%s", want, p.timeout, screen)
 	}
 	return screen
 }
@@ -386,8 +395,8 @@ func (p *Page) WaitForScreen(want string) string {
 // WaitForPrompt waits until the login shell has printed something, such as its prompt.
 func (p *Page) WaitForPrompt() {
 	p.t.Helper()
-	if !Poll(func() bool { return strings.TrimSpace(p.Screen()) != "" }) {
-		p.t.Fatalf("the screen stayed empty for %v", Timeout)
+	if !p.Poll(func() bool { return strings.TrimSpace(p.Screen()) != "" }) {
+		p.t.Fatalf("the screen stayed empty for %v", p.timeout)
 	}
 }
 
@@ -460,7 +469,7 @@ func (p *Page) Overlay() (shown bool, message string, button bool) {
 func (p *Page) WaitForOverlay(prefix string) (message string, button bool) {
 	p.t.Helper()
 	var shown bool
-	if !Poll(func() bool {
+	if !p.Poll(func() bool {
 		shown, message, button = p.Overlay()
 		if prefix == "" {
 			return !shown
@@ -471,7 +480,7 @@ func (p *Page) WaitForOverlay(prefix string) (message string, button bool) {
 		if prefix != "" {
 			want = fmt.Sprintf("showing %q…", prefix)
 		}
-		p.t.Fatalf("the overlay wasn't %s within %v; shown: %v, message: %q", want, Timeout, shown, message)
+		p.t.Fatalf("the overlay wasn't %s within %v; shown: %v, message: %q", want, p.timeout, shown, message)
 	}
 	return message, button
 }
@@ -571,11 +580,11 @@ func (p *Page) Opened() [][]string {
 func (p *Page) WaitForOpened(n int) [][]string {
 	p.t.Helper()
 	var opened [][]string
-	if !Poll(func() bool {
+	if !p.Poll(func() bool {
 		opened = p.Opened()
 		return len(opened) >= n
 	}) {
-		p.t.Fatalf("the page called window.open %d times within %v, want %d; it opened %q", len(opened), Timeout, n, opened)
+		p.t.Fatalf("the page called window.open %d times within %v, want %d; it opened %q", len(opened), p.timeout, n, opened)
 	}
 	return opened
 }
@@ -683,8 +692,8 @@ func (p *Page) HoverLink(row, col int) (x, y float64) {
 	p.t.Helper()
 	x, y = p.CharCenter(row, col)
 	p.MoveMouse(x, y)
-	if !Poll(p.LinkHovered) {
-		p.t.Fatalf("xterm.js showed no link under the pointer at row %d, column %d within %v", row, col, Timeout)
+	if !p.Poll(p.LinkHovered) {
+		p.t.Fatalf("xterm.js showed no link under the pointer at row %d, column %d within %v", row, col, p.timeout)
 	}
 	return x, y
 }
