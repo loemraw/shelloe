@@ -2,21 +2,61 @@ engine biome(1.0)
 language js
 
 // Colors, sizes and fonts belong in the variables of web/style.css, where a
-// script can read them with getComputedStyle. This finds them in any text,
-// and as the value of anything named after one, such as fontSize.
+// script can read them with getComputedStyle.
+//
+// The only way past this check is a suppression, which needs the owner. So
+// where a text could be something else, such as "#feed" or "canvas", this lets
+// it through unless it's the value of something named after a color.
 or {
+  // Any text with one of these in it.
   or { JsStringLiteralExpression(), JsTemplateChunkElement() } as $value where {
-    $value <: r"(?is).*(?:#(?:[0-9a-f]{3,4}|[0-9a-f]{6}|[0-9a-f]{8})\b|\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix)\(|\d(?:px|r?em|ex|ch|pt|pc|cm|mm|in|[sld]?v(?:w|h|min|max|i|b))\b|\b(?:ui-)?(?:monospace|sans-serif|serif|system-ui)\b|^[\"']?(?:black|silver|gr[ae]y|white|maroon|red|purple|fuchsia|magenta|green|lime|olive|yellow|navy|blue|teal|aqua|cyan|orange|gold|pink|brown|tomato|canvas)[\"']?$|(?:^|[\"'`;{])\s*(?:color|background|font(?:-[a-z]+)?|line-height)\s*:).*"
+    or {
+      // A size with its unit, other than 0: 15px, 1.5rem, 90vw.
+      $value <: r"(?s)(?:.*[^\w.])?\d*\.?\d*[1-9]\d*(?:\.\d+)?(?:px|r?em|pt|[sld]?v(?:w|h|min|max))\b.*",
+      // A color function with a number in it: rgb(0 0 0).
+      $value <: r"(?s).*\b(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch)\(\s*[\d.].*",
+      // White or black in hex, as the whole text.
+      $value <: r"(?i)[\"'`]?#(?:f{3}|f{6}|0{3}|0{6})[\"'`]?",
+      // Another hex color as the whole text, if it's long and mixes letters and
+      // digits: "#feed" can be a selector, and "#123" an issue.
+      and {
+        $value <: r"(?i)[\"'`]?#(?:[0-9a-f]{6}|[0-9a-f]{8})[\"'`]?",
+        $value <: r"(?i).*[a-f].*",
+        $value <: r".*[0-9].*"
+      },
+      // A generic font, as one of a list or alone: Menlo, monospace.
+      $value <: r"(?s)(?:.*,\s*|[\"'`]?)(?:ui-)?(?:monospace|sans-serif|serif|system-ui)(?:\s*[,;].*|[\"'`]?)",
+      // CSS that sets a color or a font: color: red.
+      $value <: r"(?s)(?:.*[;{\s]|[\"'`]?)(?:[a-z-]*color|background)\s*:\s*(?:#[0-9a-fA-F]{3}|(?:black|white|gr[ae]y|silver|red|orange|gold|yellow|green|lime|olive|teal|cyan|aqua|blue|navy|purple|magenta|fuchsia|maroon|pink|brown|tomato)\b).*",
+      $value <: r"(?s)(?:.*[;{\s]|[\"'`]?)font-family\s*:\s*[\w\"'].*"
+    }
   },
+  // The value of a property, a variable or a style that's named after one.
   or {
     JsPropertyObjectMember(name = $name, $value),
     JsAssignmentExpression(left = $name, right = $value),
     JsVariableDeclarator(id = $name, initializer = JsInitializerClause(expression = $value)),
     `$_.setProperty($name, $value)`
   } where {
-    $name <: r"(?s)(?:.*[.\[\"'])?(?:\w*[cC]olor|\w*[bB]ackground|foreground|\w*[fF]ont(?:Family|Size|Weight|WeightBold|Style)?|\w*[lL]ine-?[hH]eight|\w*[lL]etter-?[sS]pacing|\w*[wW]idth|\w*[hH]eight|(?:margin|padding|border)[\w-]*|\w*[rR]adius|font-[a-z]+|[a-z-]+-(?:color|width|height|radius))[\"'\]]*",
-    $value <: r"(?s)(?:-?[\d.]+|[\"'].*|`[^$]*`)",
-    $value <: not r"(?:-?0|[\"'`](?:|0|-?(?:50|100)%|none|auto|normal|inherit|transparent|currentColor)[\"'`])"
+    // These say that there's nothing to state.
+    $value <: not r"[\"'`](?:|none|auto|normal|inherit|initial|unset|transparent|currentColor)[\"'`]",
+    or {
+      // Colors, by the names that CSS and xterm.js's theme use: a hex color or a color's name.
+      and {
+        $name <: r"(?s)(?:.*[.\[\"'-])?(?:\w*[cC]olor|\w*[bB]ackground|\w*[fF]oreground|fill|stroke|cursor|cursorAccent|(?:bright)?(?:[bB]lack|[rR]ed|[gG]reen|[yY]ellow|[bB]lue|[mM]agenta|[cC]yan|[wW]hite))[\"'\]]*",
+        $value <: r"(?i)[\"'`](?:#[0-9a-f]{3,8}|black|white|gr[ae]y|silver|red|orange|gold|yellow|green|lime|olive|teal|cyan|aqua|blue|navy|purple|magenta|fuchsia|maroon|pink|brown|tomato)[\"'`]"
+      },
+      // The size of text: any number but 0, or a word such as large.
+      and {
+        $name <: r"(?s)(?:.*[.\[\"'])?(?:\w*[fF]ontSize|\w*[lL]ineHeight|\w*[lL]etterSpacing|font-size|line-height|letter-spacing)[\"'\]]*",
+        $value <: r"(?:-?(?:\d*\.)?\d*[1-9]\d*(?:\.\d+)?|[\"'`][^$]+[\"'`])"
+      },
+      // A font by its name.
+      and {
+        $name <: r"(?s)(?:.*[.\[\"'])?(?:\w*[fF]ontFamily|font-family)[\"'\]]*",
+        $value <: r"(?:[\"'].+[\"']|`[^$]+`)"
+      }
+    }
   }
 } where {
   register_diagnostic(

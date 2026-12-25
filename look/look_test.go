@@ -29,6 +29,10 @@ func TestMain(m *testing.M) {
 	os.Exit(browsertest.Run(m))
 }
 
+// timeout is how long a wait gives the page. It's longer than usual, since many
+// pages are open at once, and more when several runs of ./dev shots overlap.
+const timeout = 30 * time.Second
+
 type window struct {
 	name          string
 	width, height int
@@ -180,15 +184,15 @@ func tmux(t *testing.T, w window) *browsertest.Page {
 		` \; split-window -h` +
 		` \; send-keys -t 0 "clear; git -C notes log --graph --oneline --all" Enter` +
 		` \; send-keys -t 1 "clear; less +G server.log" Enter` + "\r")
-	p.WaitForScreen("(END)") // the right pane's
+	p.WaitForScreen("server.log (END)") // the right pane's
 	p.WaitForScreen("(drafts)")
 	// The log leaves a prompt below it: the shell's, or its pager's if it's longer than the window.
-	if !browsertest.Poll(func() bool {
+	if !p.Poll(func() bool {
 		return slices.ContainsFunc(strings.Split(p.Screen(), "\n"), func(line string) bool {
 			return strings.HasPrefix(line, "dev@") || strings.HasPrefix(line, ":")
 		})
 	}) {
-		t.Fatalf("the log in tmux's left pane didn't end within %v; the screen shows:\n%s", browsertest.Timeout, p.Screen())
+		t.Fatalf("the log in tmux's left pane didn't end within %v; the screen shows:\n%s", timeout, p.Screen())
 	}
 	return p
 }
@@ -208,7 +212,7 @@ func refused(t *testing.T, w window) *browsertest.Page {
 	server := startServer(t, browsertest.NewKey(t))
 	shelloe := startShelloe(t, key, server.Addr, server.HostKey, os.Getenv("SHELLOE_WEB"))
 	p := open(t, w, shelloe, key, browsertest.Options{})
-	waitForReconnect(t, p, "Couldn't log in:")
+	waitForReconnect(t, p, "Couldn't log in:", "unable to authenticate")
 	return p
 }
 
@@ -217,7 +221,11 @@ func unreachable(t *testing.T, w window) *browsertest.Page {
 	key := browsertest.NewKey(t)
 	shelloe := startShelloe(t, key, sshdtest.FreeAddress(t), browsertest.OtherHostKey(t), os.Getenv("SHELLOE_WEB"))
 	p := open(t, w, shelloe, key, browsertest.Options{})
-	waitForReconnect(t, p, "Couldn't log in:")
+	waitForReconnect(t, p, "Couldn't log in:", "use of closed network connection")
+	// The message is the same for any connection that shelloe drops.
+	if !p.Poll(func() bool { return strings.Contains(shelloe.log(t), "connection refused") }) {
+		t.Fatalf("shelloe didn't log that nothing listens; its log:\n%s", shelloe.log(t))
+	}
 	return p
 }
 
@@ -226,7 +234,7 @@ func lost(t *testing.T, w window) *browsertest.Page {
 	p, shelloe := openShell(t, w, "")
 	fillScreen(t, p)
 	shelloe.stop()
-	waitForReconnect(t, p, "The connection to the server was lost.")
+	waitForReconnect(t, p, "The connection to the server was lost.", "")
 	return p
 }
 
@@ -234,7 +242,7 @@ func ended(t *testing.T, w window) *browsertest.Page {
 	p, _ := openShell(t, w, "")
 	fillScreen(t, p)
 	p.TypeText("exit\r")
-	waitForReconnect(t, p, "The session ended.")
+	waitForReconnect(t, p, "The session ended.", "")
 	return p
 }
 
@@ -251,7 +259,9 @@ func notLoaded(t *testing.T, w window) *browsertest.Page {
 	server := startServer(t, key)
 	shelloe := startShelloe(t, key, server.Addr, server.HostKey, web)
 	p := open(t, w, shelloe, key, browsertest.Options{})
-	p.WaitForOverlay("Couldn't load shelloe:")
+	if message, _ := p.WaitForOverlay("Couldn't load shelloe:"); !strings.Contains(message, "HTTP status code is not ok") {
+		t.Fatalf("the page says %q, not that the server doesn't have the client", message)
+	}
 	return p
 }
 
@@ -282,6 +292,7 @@ func visit(t *testing.T, w window, options browsertest.Options) (*browsertest.Pa
 func open(t *testing.T, w window, shelloe *program, key *securitykeytest.Authenticator, options browsertest.Options) *browsertest.Page {
 	t.Helper()
 	options.Width, options.Height = w.width, w.height
+	options.Timeout = timeout
 	return browsertest.Open(t, shelloe.origin+"/", key, options)
 }
 
@@ -297,7 +308,7 @@ func openShell(t *testing.T, w window, initScript string) (*browsertest.Page, *p
 // fillScreen fills the screen with color and wide characters, from the files in the shell's home.
 func fillScreen(t *testing.T, p *browsertest.Page) {
 	t.Helper()
-	p.TypeText("clear; tail -n 40 server.log | grep --color -E 'WARN|ERROR|'; git -C notes --no-pager log --graph --oneline --all --color; cat wide.txt\r")
+	p.TypeText("clear; tail -n 40 server.log | grep --color -E 'WARN|ERROR|' && git -C notes --no-pager log --graph --oneline --all --color && cat wide.txt\r")
 	p.WaitForScreen("┴──────┘")
 	waitForShellPrompt(t, p)
 }
@@ -305,15 +316,20 @@ func fillScreen(t *testing.T, p *browsertest.Page) {
 // waitForShellPrompt waits until the screen's last line is a prompt with nothing typed after it.
 func waitForShellPrompt(t *testing.T, p *browsertest.Page) {
 	t.Helper()
-	if !browsertest.Poll(func() bool { return strings.HasSuffix(strings.TrimSpace(p.Screen()), "$") }) {
-		t.Fatalf("the shell showed no prompt within %v; the screen shows:\n%s", browsertest.Timeout, p.Screen())
+	if !p.Poll(func() bool { return strings.HasSuffix(strings.TrimSpace(p.Screen()), "$") }) {
+		t.Fatalf("the shell showed no prompt within %v; the screen shows:\n%s", timeout, p.Screen())
 	}
 }
 
-// waitForReconnect waits for a message that starts with prefix and has the Reconnect button.
-func waitForReconnect(t *testing.T, p *browsertest.Page, prefix string) {
+// waitForReconnect waits for a message that starts with prefix and has the
+// Reconnect button. The message must name cause, so that it isn't another state's.
+func waitForReconnect(t *testing.T, p *browsertest.Page, prefix, cause string) {
 	t.Helper()
-	if message, button := p.WaitForOverlay(prefix); !button {
+	message, button := p.WaitForOverlay(prefix)
+	if !strings.Contains(message, cause) {
+		t.Fatalf("the page says %q, which doesn't name this state's cause, %q", message, cause)
+	}
+	if !button {
 		t.Errorf("the page says %q without its Reconnect button", message)
 	}
 }
@@ -330,8 +346,8 @@ func waitForNoScrollbar(t *testing.T, p *browsertest.Page) {
 // waitFor waits until a JavaScript condition is true in the page.
 func waitFor(t *testing.T, p *browsertest.Page, what, condition string) {
 	t.Helper()
-	if !browsertest.Poll(func() bool { return browsertest.Evaluate[bool](p, condition) }) {
-		t.Fatalf("%s didn't come within %v", what, browsertest.Timeout)
+	if !p.Poll(func() bool { return browsertest.Evaluate[bool](p, condition) }) {
+		t.Fatalf("%s didn't come within %v", what, timeout)
 	}
 }
 
@@ -342,9 +358,10 @@ func startServer(t *testing.T, key *securitykeytest.Authenticator) *sshdtest.Ser
 
 // program is the shelloe program, serving the page at origin.
 type program struct {
-	origin string
-	cmd    *exec.Cmd
-	exited chan struct{} // closed once cmd has exited
+	origin  string
+	logPath string
+	cmd     *exec.Cmd
+	exited  chan struct{} // closed once cmd has exited
 }
 
 // startShelloe runs shelloe for key's user, with the page in web, until the
@@ -369,11 +386,15 @@ func startShelloe(t *testing.T, key *securitykeytest.Authenticator, target strin
 		t.Fatal(err)
 	}
 	// The security keys are for the site localhost.
-	p := &program{origin: "http://localhost:" + port, exited: make(chan struct{})}
+	p := &program{origin: "http://localhost:" + port, logPath: filepath.Join(dir, "log"), exited: make(chan struct{})}
 	p.cmd = exec.Command(os.Getenv("SHELLOE_BIN"), "-listen", address, "-target", target, "-origin", p.origin,
 		"-web", web, "-user", shellUser.Username, "-key", keyFile, "-host-key", hostKeyFile)
-	var log bytes.Buffer
-	p.cmd.Stdout, p.cmd.Stderr = &log, &log
+	logFile, err := os.Create(p.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer logFile.Close() // the program keeps its own copy of it open
+	p.cmd.Stdout, p.cmd.Stderr = logFile, logFile
 	if err := p.cmd.Start(); err != nil {
 		t.Fatalf("starting shelloe: %v", err)
 	}
@@ -383,7 +404,7 @@ func startShelloe(t *testing.T, key *securitykeytest.Authenticator, target strin
 	}()
 	t.Cleanup(func() {
 		p.stop()
-		t.Logf("shelloe's log:\n%s", log.String())
+		t.Logf("shelloe's log:\n%s", p.log(t))
 	})
 	if !browsertest.Poll(func() bool {
 		conn, err := net.DialTimeout("tcp", address, time.Second)
@@ -396,6 +417,16 @@ func startShelloe(t *testing.T, key *securitykeytest.Authenticator, target strin
 		t.Fatalf("shelloe didn't answer on %s within %v", address, browsertest.Timeout)
 	}
 	return p
+}
+
+// log returns what the program has logged so far.
+func (p *program) log(t *testing.T) string {
+	t.Helper()
+	log, err := os.ReadFile(p.logPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(log)
 }
 
 // stop kills the program, which drops every connection to it.
