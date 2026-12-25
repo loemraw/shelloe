@@ -12,13 +12,16 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/chromedp/cdproto/cdp"
+	"github.com/chromedp/cdproto/emulation"
 	"github.com/chromedp/cdproto/input"
+	"github.com/chromedp/cdproto/network"
 	cdppage "github.com/chromedp/cdproto/page"
 	"github.com/chromedp/cdproto/webauthn"
 	"github.com/chromedp/chromedp"
@@ -31,7 +34,7 @@ const (
 	KeyType = "sk-ecdsa-sha2-nistp256@openssh.com" // a security key's type, in an authorized_keys line
 	rpID    = "localhost"
 
-	Timeout = 10 * time.Second // how long a wait gives the page
+	Timeout = 30 * time.Second // how long a wait gives the page, also on a busy machine
 	// tabTimeout limits a whole test's tab, so a browser that stops answering fails the test.
 	tabTimeout = 2 * time.Minute
 )
@@ -118,12 +121,20 @@ type Page struct {
 	ctx           context.Context
 	authenticator webauthn.AuthenticatorID
 	credentialID  []byte
+
+	mu       sync.Mutex
+	requests map[network.RequestID]string // each request's URL
+	failed   []string
 }
 
 // Options change how Open opens the page.
 type Options struct {
 	Untouched  bool   // requests go unanswered until SetPresence(true), which counts for later requests only
 	InitScript string // runs in the page before its own scripts
+
+	// The window's size in CSS pixels, and it has the focus, whichever other
+	// tabs are open. 0 leaves both to the browser.
+	Width, Height int
 }
 
 // Open opens the page at url in a new tab whose virtual authenticator holds
@@ -139,7 +150,16 @@ func Open(t *testing.T, url string, key *securitykeytest.Authenticator, options 
 	t.Cleanup(cancelTimeout)
 	ctx, cancelTab := chromedp.NewContext(timeoutCtx)
 	t.Cleanup(cancelTab)
-	p := &Page{t: t, ctx: ctx}
+	p := &Page{t: t, ctx: ctx, requests: map[network.RequestID]string{}}
+	if err := chromedp.Listen(ctx, p.recordRequest); err != nil {
+		t.Fatalf("listening to the tab: %v", err)
+	}
+	if options.Width != 0 {
+		p.ResizeViewport(options.Width, options.Height)
+		if _, err := chromedp.Call(ctx, emulation.SetFocusEmulationEnabled, emulation.SetFocusEmulationEnabledParams{Enabled: true}); err != nil {
+			t.Fatalf("Emulation.setFocusEmulationEnabled: %v", err)
+		}
+	}
 
 	if _, err := chromedp.Call(ctx, webauthn.Enable, webauthn.EnableParams{EnableUI: new(false)}); err != nil {
 		t.Fatalf("WebAuthn.enable: %v", err)
@@ -201,6 +221,51 @@ func Open(t *testing.T, url string, key *securitykeytest.Authenticator, options 
 		t.Fatalf("opening %s: %v", url, err)
 	}
 	return p
+}
+
+// recordRequest keeps the requests that fail, from the tab's events.
+func (p *Page) recordRequest(event any) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	switch event := event.(type) {
+	case *network.EventRequestWillBeSent:
+		p.requests[event.RequestID] = event.Request.URL
+	case *network.EventResponseReceived:
+		if event.Response.Status >= 400 {
+			p.failed = append(p.failed, fmt.Sprintf("%s: status %d", event.Response.URL, event.Response.Status))
+		}
+	case *network.EventLoadingFailed:
+		p.failed = append(p.failed, fmt.Sprintf("%s: %s", p.requests[event.RequestID], event.ErrorText))
+	case *network.EventWebSocketCreated:
+		p.requests[event.RequestID] = event.URL
+	case *network.EventWebSocketFrameError:
+		p.failed = append(p.failed, fmt.Sprintf("%s: %s", p.requests[event.RequestID], event.ErrorMessage))
+	}
+}
+
+// FailedRequests returns the page's requests that have failed so far, each as
+// its URL and why.
+func (p *Page) FailedRequests() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return slices.Clone(p.failed)
+}
+
+// Picture returns a PNG of the page, once it looks the same twice in a row.
+func (p *Page) Picture() []byte {
+	p.t.Helper()
+	var picture []byte
+	if !Poll(func() bool {
+		previous := picture
+		var err error
+		if picture, err = chromedp.Run(p.ctx, chromedp.CaptureScreenshot()); err != nil {
+			p.t.Fatalf("taking a picture of the page: %v", err)
+		}
+		return bytes.Equal(picture, previous)
+	}) {
+		p.t.Fatalf("the page kept changing for %v", Timeout)
+	}
+	return picture
 }
 
 // savePicture writes a picture of the page into dir, named after the test.

@@ -12,7 +12,9 @@ Usage: ./dev <command>
                  ?touch=auto after the address, it touches by itself.
   reset          The same, with the shell's home as it was at first.
   down           Stop the copy, and remove everything it made.
-  check [part]   Run every check, or one part: go, web, e2e, acceptance, setup.
+  shots [state]  Save a picture of the page in each state, or one, in shots/.
+  check [part]   Run every check, or one part: go, web, e2e, acceptance, shots,
+                 setup.
   test <args>    Run go test with these arguments, such as -run TestName ./e2e.
 END
 }
@@ -105,29 +107,46 @@ down() {
   [[ -z $volumes ]] || docker volume rm --force $volumes >/dev/null
 }
 
-# in_container <stage> <name> <command>... runs a command in a new container
-# of the stage, and copies the pictures it leaves into check-results/<name>.
+# in_container <stage> <name> <folder> <command>... runs a command in a new
+# container of the stage, and copies the pictures it leaves into the folder.
 in_container() {
-  local stage=$1 name=$2 image status=0
-  shift 2
+  local stage=$1 name=$2 folder=$3 image status=0
+  shift 3
   image=$(build "$stage" "$name") || return
   # Go's caches are safe for several containers at once.
-  docker run --init --name "$run-$name" --label "shelloe.run=$run" --volume shelloe-cache:/cache "$image" "$@" || status=$?
-  mkdir -p "check-results/$name"
-  docker cp --quiet "$run-$name:/results/." "check-results/$name" || status=1
-  rmdir "check-results/$name" 2>/dev/null || true
+  docker run --init --name "$run-$name" --hostname shelloe --label "shelloe.run=$run" --volume shelloe-cache:/cache "$image" "$@" || status=$?
+  mkdir -p "$folder"
+  docker cp --quiet "$run-$name:/results/." "$folder" || status=1
+  rmdir "$folder" 2>/dev/null || true
   return "$status"
 }
 
+# shots [state]
+shots() {
+  [[ $# -le 1 ]] || die "Usage: ./dev shots [state]"
+  # None may stay from an earlier run: this one might not reach the state.
+  if [[ $# -eq 0 ]]; then
+    rm -rf shots
+  else
+    rm -f "shots/$1-normal.png" "shots/$1-small.png"
+  fi
+  in_container tests shots shots scripts/check shots "$@"
+  prune
+  say "The pictures are in shots/."
+}
+
 check_part() {
+  local folder=check-results/$1
   case $1 in
-    go | web) in_container source "$1" scripts/check "$1" ;;
-    e2e | acceptance) in_container tests "$1" scripts/check "$1" ;;
+    go | web) in_container source "$1" "$folder" scripts/check "$1" ;;
+    e2e | acceptance | shots) in_container tests "$1" "$folder" scripts/check "$1" ;;
     setup)
       local status=0
-      in_container source setup scripts/check setup || status=1
+      in_container source setup "$folder" scripts/check setup || status=1
       echo "--- scripts/test-dev, on this machine"
       scripts/test-dev || status=1
+      echo "--- scripts/test-look, on this machine"
+      scripts/test-look || status=1
       return "$status"
       ;;
   esac
@@ -158,10 +177,10 @@ report_part() {
 }
 
 check() {
-  local parts=(go web e2e acceptance setup) pids=() cores part i
+  local parts=(go web e2e acceptance shots setup) pids=() cores part i
   failed=()
   if [[ $# -gt 0 ]]; then
-    [[ $# -eq 1 && " ${parts[*]} " == *" $1 "* ]] || die "Usage: ./dev check [go|web|e2e|acceptance|setup]"
+    [[ $# -eq 1 && " ${parts[*]} " == *" $1 "* ]] || die "Usage: ./dev check [go|web|e2e|acceptance|shots|setup]"
     parts=("$1")
   fi
 
@@ -214,9 +233,13 @@ case $command in
     need_docker
     check "$@"
     ;;
+  shots)
+    need_docker
+    shots "$@"
+    ;;
   test)
     need_docker
-    in_container tests test go test -count=1 "$@"
+    in_container tests test check-results/test go test -count=1 "$@"
     ;;
   help | --help | -h) usage ;;
   *)

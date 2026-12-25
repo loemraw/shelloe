@@ -10,7 +10,7 @@ FROM golangci/golangci-lint:v2.16.0@sha256:8e228091f8898f4c47250baee41ec2a45efe3
 FROM golang:1.26-trixie@sha256:b2c8c53becd3d01a624909c470eb30447fd04bbdd6785b24dfc6ec9842f73045 AS base
 LABEL shelloe.image=
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends chromium less openssh-client openssh-server python3 tmux \
+  && apt-get install -y --no-install-recommends chromium fonts-noto-cjk fonts-noto-color-emoji less openssh-client openssh-server python3 tmux \
   && rm -rf /var/lib/apt/lists/* \
   && mkdir -p /run/sshd \
   && useradd --create-home --shell /bin/bash dev \
@@ -61,7 +61,9 @@ WORKDIR /src
 COPY --chown=dev:dev . .
 COPY --chown=dev:dev --from=xterm /opt/xterm/web/vendor web/vendor
 
-# The source, with the built program and page that the browser tests use.
+# The source, with the built program and page that the browser tests use, and
+# the development copy's home for its pictures.
 FROM source AS tests
+COPY --from=copy /home/dev /home/dev
 COPY --from=build /opt/shelloe /opt/shelloe
 ENV SHELLOE_BIN=/opt/shelloe/bin/shelloe SHELLOE_WEB=/opt/shelloe/web SHELLOE_PICTURES=/results

@@ -2,6 +2,7 @@
 .*
 !.golangci.yml
 check-results
+shots
 node_modules
 result
 # What the README's build writes into web/.

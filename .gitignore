@@ -1,5 +1,6 @@
 .claude/
 check-results/
+shots/
 node_modules/
 web/shelloe.wasm
 web/wasm_exec.js
