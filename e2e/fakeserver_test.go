@@ -97,13 +97,6 @@ func (server *fakeServer) queriedKeys() []string {
 	return slices.Clone(server.queried)
 }
 
-// connections returns how many connections the server has accepted.
-func (server *fakeServer) connections() int {
-	server.mu.Lock()
-	defer server.mu.Unlock()
-	return len(server.conns)
-}
-
 // closeConnections closes every connection the server has accepted, as a server that goes away would.
 func (server *fakeServer) closeConnections() {
 	server.mu.Lock()

@@ -205,7 +205,7 @@ func start(client *ssh.Client, key *securitykey.Key, cfg Config) (*Session, erro
 		return nil, fmt.Errorf("session: opening a session: %w", err)
 	}
 	// A refusal leaves the session without the agent; see Start.
-	agent.RequestAgentForwarding(session)
+	_ = agent.RequestAgentForwarding(session)
 
 	term := cfg.Term
 	if term == "" {

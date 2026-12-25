@@ -91,7 +91,7 @@ HostKeyAlgorithms ssh-ed25519
 		close(exited)
 	}()
 	t.Cleanup(func() {
-		cmd.Process.Kill()
+		_ = cmd.Process.Kill() // an error means sshd has exited
 		<-exited
 		t.Logf("sshd log:\n%s", server.log.String())
 	})

@@ -1354,7 +1354,7 @@ func TestPageOpensALinkThatEndsInTheBottomRightCorner(t *testing.T) {
 	s := server.nextSession(t)
 	cols, rows := s.size()
 	link := "https://example.com/" + strings.Repeat("b", cols-len("https://example.com/"))
-	if _, err := s.Write([]byte(fmt.Sprintf("%s\x1b[%d;1H%s", clearScreen, rows, link))); err != nil {
+	if _, err := fmt.Fprintf(s, "%s\x1b[%d;1H%s", clearScreen, rows, link); err != nil {
 		t.Fatal(err)
 	}
 	p.waitForScreen(link)
