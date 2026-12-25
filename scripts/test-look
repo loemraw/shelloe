@@ -1,0 +1,242 @@
+#!/usr/bin/env bash
+# test-look checks the tools that show and guard how shelloe looks: ./dev shots
+# takes a picture of every state and notices a page that goes wrong, and
+# ./dev check web rejects a color, size or font stated outside the variables.
+# It breaks the page in temporary checkouts of the current files, one way in
+# each, and runs them side by side.
+set -u
+
+states="loading touch-login shell output tmux touch-sign refused unreachable lost ended not-loaded stopped"
+
+fail() {
+  echo "test-look: $*" >&2
+  exit 1
+}
+
+# problem <what> [log] notes that something is wrong, and shows the end of the log.
+problem() {
+  {
+    echo "test-look: $1"
+    if [ $# -gt 1 ]; then tail -n 30 "$2" | sed 's/^/    /'; fi
+  } >"$(mktemp "$temporary/problems/XXXXXX")"
+}
+
+cleanup() {
+  # After an interruption, some ./dev may still run. Each removes its own
+  # containers when it's done, which takes seconds.
+  wait
+  rm -rf "$temporary" || echo "test-look: couldn't remove all of $temporary" >&2
+}
+
+# make_checkout <directory> makes a checkout of the current files, committed or not.
+make_checkout() {
+  mkdir "$1" || return 1
+  git ls-files -z --cached --others --exclude-standard |
+    while IFS= read -r -d '' file; do
+      # git still lists a file that was deleted but not committed.
+      if [ -e "$file" ] || [ -L "$file" ]; then printf '%s\0' "$file"; fi
+    done |
+    COPYFILE_DISABLE=1 tar --null -cf - -T - | tar -xf - -C "$1" || return 1
+  (
+    cd "$1" && git init -q && git add -A &&
+      git -c user.name=test-look -c user.email=test-look@localhost -c commit.gpgsign=false \
+        -c core.hooksPath=/dev/null commit -qm "The files to test"
+  )
+}
+
+# in_background <test> <argument>... runs a test, once fewer tests than processors are going.
+in_background() {
+  while [ "$(jobs -pr | wc -l)" -ge "$processors" ]; do sleep 0.2; done
+  { ("$@") || problem "$* didn't finish"; } &
+}
+
+# new_copy <name> copies the clean checkout, for a run to change, and sets
+# checkout to the copy and log to where its output goes.
+new_copy() {
+  checkout=$temporary/$1
+  log=$temporary/$1.log
+  cp -R "$temporary/clean" "$checkout" || fail "couldn't copy the checkout to $checkout"
+}
+
+# dev <argument>... runs ./dev in the checkout, with all its output in the log.
+dev() {
+  (cd "$checkout" && ./dev "$@") >"$log" 2>&1
+}
+
+# put_first <file> <line> puts the line before everything else in the checkout's file.
+put_first() {
+  { printf '%s\n' "$2" && cat "$temporary/clean/$1"; } >"$checkout/$1"
+}
+
+# picture_size <file> prints a PNG's size, like 700x450, or nothing if it isn't a whole PNG.
+picture_size() {
+  [ "$(od -An -tx1 -N8 "$1" | tr -d ' \n')" = 89504e470d0a1a0a ] || return
+  # A PNG ends with the chunk IEND: its length, name and checksum.
+  [ "$(tail -c 12 "$1" | od -An -tx1 | tr -d ' \n')" = 0000000049454e44ae426082 ] || return
+  # shellcheck disable=SC2046 # one word for each byte
+  set -- $(od -An -tu1 -j16 -N8 "$1")
+  echo "$((($1 << 24) + ($2 << 16) + ($3 << 8) + $4))x$((($5 << 24) + ($6 << 16) + ($7 << 8) + $8))"
+}
+
+# expect_pictures <state>... notes a problem unless shots/ holds a picture of
+# each state in both sizes, and nothing else.
+expect_pictures() {
+  local state size want got expected=""
+  for state in "$@"; do
+    for size in normal small; do
+      want=1440x900
+      [ "$size" = normal ] || want=700x450
+      expected="$expected$state-$size.png"$'\n'
+      if [ ! -f "$checkout/shots/$state-$size.png" ]; then
+        problem "./dev shots left no shots/$state-$size.png" "$log"
+        continue
+      fi
+      got=$(picture_size "$checkout/shots/$state-$size.png")
+      [ "$got" = "$want" ] || problem "shots/$state-$size.png is ${got:-not a whole PNG}, want a PNG of $want"
+    done
+  done
+  got=$(find "$checkout/shots" -type f 2>/dev/null | sed 's,.*/,,' | grep -vxF "$expected")
+  [ -z "$got" ] || problem "./dev shots, asked for $*, also left these in shots/: "$got
+}
+
+# 1. ./dev shots saves a picture of every state in both sizes, and fails if a state isn't reached.
+
+test_every_state() {
+  local size same state
+  new_copy every-state
+  dev shots || {
+    problem "./dev shots failed on the unchanged page" "$log"
+    return
+  }
+  # shellcheck disable=SC2086 # one word for each state
+  expect_pictures $states
+  # No two states may look the same: a black page is loading, and each of the
+  # others has a message or output of its own.
+  for size in normal small; do
+    same=$(cd "$checkout/shots" && cksum ./*-"$size.png" |
+      awk '{ sum = $1 " " $2; if (sum in first) print first[sum] " and " $3; else first[sum] = $3 }')
+    [ -z "$same" ] || problem "pictures of different states are the same, so a state wasn't reached:
+$same"
+  done
+
+  # An unknown state gives an error that lists them all.
+  if dev shots nonsense; then
+    problem "./dev shots nonsense succeeded, though there's no such state" "$log"
+  fi
+  for state in $states; do
+    grep -qE "(^|[^a-z-])$state([^a-z-]|\$)" "$log" || problem "./dev shots nonsense doesn't list the state $state" "$log"
+  done
+}
+
+test_one_state() {
+  new_copy one-state
+  if dev shots ended; then
+    expect_pictures ended
+  else
+    problem "./dev shots ended failed on the unchanged page" "$log"
+  fi
+}
+
+test_a_state_out_of_reach() {
+  new_copy out-of-reach
+  # The page stops before it does anything, and logs nothing.
+  put_first web/main.mjs 'await new Promise(() => {});'
+  if dev shots touch-login; then
+    problem "./dev shots touch-login succeeded, though the page never asks for a touch" "$log"
+  elif ! grep -q touch-login "$log"; then
+    problem "./dev shots touch-login failed without naming the state that it didn't reach" "$log"
+  fi
+}
+
+# 2. It fails when the page logs an error, or a request fails, and the state doesn't call for it.
+
+# test_page_problem <what> <state> <line> <text> puts the line first in the
+# page's script. ./dev shots <state> then has to fail, with a message that has the text.
+test_page_problem() {
+  new_copy "page-problem-$1-$2"
+  put_first web/main.mjs "$3"
+  if dev shots "$2"; then
+    problem "./dev shots $2 succeeded, though the page had this $1: $4" "$log"
+  elif ! grep -qF "$4" "$log"; then
+    problem "./dev shots $2 failed, but its message doesn't have the page's $1: $4" "$log"
+  fi
+}
+
+# 3. The style check rejects a color, size or font written outside the variables, and names the file.
+
+# plant <file> <code> adds the code to the end of the checkout's file.
+plant() {
+  printf '\n%s\n' "$2" >>"$checkout/$1"
+}
+
+test_style_passes() {
+  new_copy style-unchanged
+  dev check web || problem "./dev check web failed on the unchanged page" "$log"
+}
+
+# The code that test_style_rejects plants is fine but for its value, so it's the value that's rejected.
+test_style_passes_without_values() {
+  new_copy style-without-values
+  plant web/style.css $'#terminal {\n  color: inherit;\n  font-size: inherit;\n  font-family: inherit;\n}'
+  plant web/main.mjs $'document.body.style.color = "inherit";\ndocument.body.style.fontSize = "inherit";\ndocument.body.style.fontFamily = "inherit";'
+  plant web/main.mjs $'export const planted = { fontSize: innerWidth };'
+  dev check web || problem "./dev check web failed on code that states no color, size or font" "$log"
+}
+
+# test_style_rejects <name> <file> <code> plants the code, which ./dev check web has to reject.
+test_style_rejects() {
+  new_copy "style-$1"
+  plant "$2" "$3"
+  if dev check web; then
+    problem "./dev check web passed, though $2 states a value outside the variables: $3"
+  elif ! grep -qF "$2" "$log"; then
+    problem "./dev check web failed without naming $2, which states a value outside the variables: $3" "$log"
+  fi
+}
+
+cd "$(dirname "$0")/.." || exit 1
+# Set when git runs this, from a hook; they would point git at this checkout.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE
+
+[ -x ./dev ] || fail "there's no ./dev to test"
+for tool in docker git; do
+  command -v "$tool" >/dev/null || fail "$tool isn't installed"
+done
+docker info >/dev/null 2>&1 || fail "Docker isn't running: start it and try again"
+processors=$(getconf _NPROCESSORS_ONLN) || processors=2
+
+temporary=$(mktemp -d "${TMPDIR:-/tmp}/shelloe-test-look.XXXXXX") || fail "couldn't make a temporary folder"
+trap cleanup EXIT
+trap 'exit 1' HUP INT TERM
+mkdir "$temporary/problems"
+make_checkout "$temporary/clean" || fail "couldn't copy the current files to $temporary/clean"
+
+in_background test_every_state
+in_background test_one_state
+in_background test_a_state_out_of_reach
+
+logged='console.error("planted error 7391");'
+failed='fetch("/planted-request-7391").catch(() => {});'
+in_background test_page_problem "error" touch-login "$logged" "planted error 7391"
+in_background test_page_problem "failed request" touch-login "$failed" "/planted-request-7391"
+# These states call for a failed request and an error of their own, and for no other.
+in_background test_page_problem "error" not-loaded "$logged" "planted error 7391"
+in_background test_page_problem "failed request" stopped "$failed" "/planted-request-7391"
+
+in_background test_style_passes
+in_background test_style_passes_without_values
+in_background test_style_rejects css-color web/style.css $'#terminal {\n  color: #123456;\n}'
+in_background test_style_rejects css-color-name web/style.css $'#terminal {\n  color: red;\n}'
+in_background test_style_rejects css-size web/style.css $'#terminal {\n  font-size: 13px;\n}'
+in_background test_style_rejects css-font web/style.css $'#terminal {\n  font-family: monospace;\n}'
+in_background test_style_rejects js-color web/main.mjs 'document.body.style.color = "#123456";'
+in_background test_style_rejects js-size web/main.mjs 'document.body.style.fontSize = "13px";'
+in_background test_style_rejects js-size-number web/main.mjs 'export const planted = { fontSize: 13 };'
+in_background test_style_rejects js-font web/main.mjs 'document.body.style.fontFamily = "monospace";'
+wait
+
+if [ -n "$(ls "$temporary/problems")" ]; then
+  cat "$temporary/problems"/* >&2
+  exit 1
+fi
+echo "test-look: ./dev shots shows every state and notices a broken page, and the style check rejects stray values"
