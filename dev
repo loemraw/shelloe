@@ -61,9 +61,11 @@ build() {
 }
 
 # prune removes the images of earlier code. They have no names, and Docker
-# keeps what they were built from, so building one again is quick.
+# keeps what they were built from, so building one again is quick. Docker
+# refuses while another prune runs, such as another checkout's. The next
+# ./dev removes what this one leaves, so that's no failure.
 prune() {
-  docker image prune --force --filter label=shelloe.image --filter until=24h >/dev/null
+  docker image prune --force --filter label=shelloe.image --filter until=24h >/dev/null 2>&1 || true
 }
 
 # up [--reset]
