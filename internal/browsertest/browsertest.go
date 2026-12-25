@@ -333,6 +333,10 @@ func (p *Page) TypeText(text string) {
 	// SendKeys's events reach xterm.js twice for most keys, as a key and as a
 	// character, and an emoji arrives as half of one.
 	p.Do("focusing the terminal", chromedp.Focus(chromedp.CSS(".xterm-helper-textarea")))
+	// If the last Enter ended the connection, its release may have gone to the
+	// Reconnect button. xterm.js then takes the key for held, and ignores text
+	// that comes without a key press, as it does here.
+	p.Do("letting go of Enter", chromedp.Func(releaseEnter))
 	for i, part := range strings.Split(text, "\r") {
 		if i > 0 {
 			p.Do("pressing Enter", chromedp.Func(pressEnter))
@@ -347,19 +351,25 @@ func (p *Page) TypeText(text string) {
 
 // pressEnter presses Enter and lets it go, without typing a character as well.
 func pressEnter(ctx context.Context, t *chromedp.Target) error {
-	for _, eventType := range []input.DispatchKeyEventType{input.DispatchKeyEventTypeRawKeyDown, input.DispatchKeyEventTypeKeyUp} {
-		_, err := cdp.Call(ctx, t, input.DispatchKeyEvent, input.DispatchKeyEventParams{
-			Type:                  eventType,
-			Key:                   "Enter",
-			Code:                  "Enter",
-			WindowsVirtualKeyCode: 13,
-			NativeVirtualKeyCode:  13,
-		})
-		if err != nil {
-			return err
-		}
+	if err := dispatchEnter(ctx, t, input.DispatchKeyEventTypeRawKeyDown); err != nil {
+		return err
 	}
-	return nil
+	return releaseEnter(ctx, t)
+}
+
+func releaseEnter(ctx context.Context, t *chromedp.Target) error {
+	return dispatchEnter(ctx, t, input.DispatchKeyEventTypeKeyUp)
+}
+
+func dispatchEnter(ctx context.Context, t *chromedp.Target, eventType input.DispatchKeyEventType) error {
+	_, err := cdp.Call(ctx, t, input.DispatchKeyEvent, input.DispatchKeyEventParams{
+		Type:                  eventType,
+		Key:                   "Enter",
+		Code:                  "Enter",
+		WindowsVirtualKeyCode: 13,
+		NativeVirtualKeyCode:  13,
+	})
+	return err
 }
 
 type overlayState struct {
