@@ -1,0 +1,157 @@
+#!/usr/bin/env python3
+"""Fail if a PR touches what only the owner decides, unless the owner approved it.
+
+    scripts/check-owner <base commit> <head commit>
+
+Lists what the commits from their merge base to head touch: the acceptance
+tests, what checks the code and how, and new ways around a check. With
+OWNER_APPROVED=true, which the workflow sets if the owner approved these
+commits, it lists them and passes.
+
+Reads the PR's commits only as data. The workflow runs the main branch's copy
+of this script, so a PR can't change what's asked of it.
+"""
+
+import os
+import re
+import subprocess
+import sys
+
+# Whole folders end in /. The others are regular expressions for a file's whole path.
+OWNED = {
+    "The acceptance tests, and the steps they're made of": [
+        "acceptance/",
+        "internal/browsertest/",
+        "internal/securitykey/securitykeytest/",
+        "internal/sshdtest/",
+    ],
+    "The CI workflows": [
+        ".github/",
+    ],
+    "./dev check, and what it runs in": [
+        r"dev",
+        r"\.dockerignore",
+        r"devcopy/Dockerfile(\.dockerignore)?",
+        r"scripts/(check.*|go-test|test-.*)",
+    ],
+    # Under every name that its tool reads.
+    "The configuration of a check": [
+        r"(.*/)?\.golangci\..*",
+        r"(.*/)?\.?biome\.jsonc?",
+        r"(.*/)?[jt]sconfig.*\.json",
+        r"(.*/)?(package|package-lock|npm-shrinkwrap)\.json",
+        r"(.*/)?\.npmrc",
+        r"(.*/)?go\.work",
+        r".+/go\.mod",  # takes its folder out of ./...
+    ],
+}
+
+# In a file whose whole path matches the first, the lines that match the second.
+# Moving such a line, or changing it, counts as adding it.
+WAYS_AROUND = [
+    (
+        r"(?!.*\.md$).*",
+        r"""
+        //\s*nolint | //lint: | \#nosec | //\s*go:build    # Go: linters, and files that a build leaves out
+        | \.Skip(Now|f)?\( | testing\.Short\(              # Go: tests
+        | biome-ignore | @ts-(ignore|expect-error|nocheck) # JavaScript: the linter and the types
+        """,
+    ),
+    # Go: folders that ./... leaves out.
+    (r"go\.mod", r"^\s*ignore\b"),
+    # Types that allow everything: any, and in JSDoc also *. The second line is for a type that spans lines.
+    (
+        r".*\.[cm]?jsx?",
+        r"""
+        @\w+\s*\{[^}]*(\bany\b|\*)
+        | [:<|,(]\s*(\bany\b|\*)\s*([\[\]);,>|}]|$)
+        """,
+    ),
+    (r".*\.[cm]?tsx?", r"""^((?!//).)*\bany\b | \bdeclare\s+module\s+["'][^"']*["']\s*(;|$)"""),
+]
+
+# The one line of a Nix file that changes with Go's dependencies. nix build fails if it's wrong.
+VENDOR_HASH = re.compile(r'\s*vendorHash = "[^"$]*";')
+
+
+def git(*args):
+    return subprocess.run(
+        ["git", "--literal-pathspecs", *args], check=True, stdout=subprocess.PIPE
+    ).stdout.decode(errors="replace")
+
+
+def matches(path, pattern):
+    if pattern.endswith("/"):
+        return path == pattern[:-1] or path.startswith(pattern)
+    return re.fullmatch(pattern, path) is not None
+
+
+def changed_lines(commits, path):
+    """Yield each line that the commits remove from a file or add to it: its number, or None if removed, and its text."""
+    number = None
+    for line in git("diff", "--unified=0", "--text", "--no-ext-diff", "--no-textconv", "--no-renames", commits, "--", path).split("\n"):
+        hunk = re.match(r"@@ -\S+ \+(\d+)", line)
+        if hunk:
+            number = int(hunk[1])
+        elif number is not None and line.startswith("-"):
+            yield None, line[1:]
+        elif number is not None and line.startswith("+"):
+            yield number, line[1:]
+            number += 1
+
+
+def ways_around(commits, path):
+    """Yield the number and text of each line that the commits add to a file and that gets around a check."""
+    patterns = [re.compile(pattern, re.VERBOSE) for paths, pattern in WAYS_AROUND if re.fullmatch(paths, path)]
+    for number, line in changed_lines(commits, path):
+        if number and any(pattern.search(line) for pattern in patterns):
+            yield number, line
+
+
+def changes_nix_build(commits, path):
+    """Whether the commits change more of a Nix file than vendorHash: any other line can change which tests run."""
+    return path.endswith(".nix") and not all(VENDOR_HASH.fullmatch(line) for _, line in changed_lines(commits, path))
+
+
+def main():
+    base, head = sys.argv[1:]
+    commits = f"{base}...{head}"
+    # Without renames, a file moved out of a folder counts as touched there too.
+    paths = git("diff", "--name-only", "--no-renames", "-z", commits).split("\0")[:-1]
+
+    found = {}
+    owned = set()
+    for what, patterns in OWNED.items():
+        touched = [path for path in paths if any(matches(path, pattern) for pattern in patterns)]
+        if touched:
+            found[what] = touched
+            owned.update(touched)
+    nix = [path for path in paths if changes_nix_build(commits, path)]
+    if nix:
+        found["What nix build does, its tests included"] = nix
+        owned.update(nix)
+    around = [
+        f"{path}:{number}: {line.strip()}"
+        for path in paths
+        if path not in owned
+        for number, line in ways_around(commits, path)
+    ]
+    if around:
+        found["A new way around a check"] = around
+
+    if not found:
+        print("This PR touches nothing that only the owner decides.")
+        return
+    print("This PR touches what only the owner decides.")
+    for what, touched in found.items():
+        print(f"\n{what}:")
+        for entry in touched:
+            print(f"  {entry}")
+    if os.environ.get("OWNER_APPROVED") == "true":
+        print("\nThe owner approved it with the label owner-approved.")
+        return
+    print("\nTo pass, take these out of the PR, or ask the owner to look at them and add the label owner-approved.")
+    sys.exit(1)
+
+
+main()

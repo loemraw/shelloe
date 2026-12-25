@@ -11,23 +11,13 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      - run: ./dev check
+      - name: Keep the logs, and the pictures of the page from failed tests
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          go-version-file: go.mod
-      - run: gofmt -d .
-      - name: Install OpenSSH
-        run: |
-          sudo apt-get update && sudo apt-get install -y openssh-server openssh-client
-          sudo mkdir -p /run/sshd
-      - run: go vet ./...
-      - run: go vet ./cmd/shelloe-wasm/
-        env:
-          GOOS: js
-          GOARCH: wasm
-      - run: scripts/vendor-xterm.py
-      - run: go test ./...
-        env:
-          SHELLOE_SSHD: /usr/sbin/sshd
-          SHELLOE_CHROME: /usr/bin/google-chrome
+          name: check-results
+          path: check-results

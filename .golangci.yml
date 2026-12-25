@@ -1,0 +1,30 @@
+version: "2"
+linters:
+  # The standard linters, without the one that runs go vet, which runs by itself.
+  disable:
+    - govet
+  enable:
+    - depguard
+  settings:
+    depguard:
+      rules:
+        test-only:
+          files:
+            - $all
+            - "!$test"
+            - "!**/internal/browsertest/**"
+            - "!**/devcopy/**"
+          deny:
+            - pkg: github.com/loemraw/shelloe/internal/securitykey/securitykeytest
+              desc: it's a fake security key. Only tests and devcopy use it.
+            - pkg: github.com/loemraw/shelloe/internal/sshdtest
+              desc: only tests and devcopy use it.
+            - pkg: github.com/loemraw/shelloe/internal/browsertest
+              desc: only tests use it.
+  exclusions:
+    presets:
+      - std-error-handling # Close and the like
+    rules:
+      # A test looks at what comes of a write or a reply, not at its error.
+      - path: _test\.go
+        linters: [errcheck]

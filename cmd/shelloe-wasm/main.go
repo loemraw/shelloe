@@ -289,7 +289,7 @@ func (c *client) resizeSession(ctx context.Context, s *session.Session) {
 		case <-ctx.Done():
 			return
 		case size := <-c.sizes:
-			s.Resize(size.cols, size.rows) // an error means the session is ending
+			_ = s.Resize(size.cols, size.rows) // an error means the session is ending
 		}
 	}
 }

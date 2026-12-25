@@ -1,0 +1,10 @@
+# Git's data, other worktrees, and tools' files.
+.*
+!.golangci.yml
+check-results
+node_modules
+result
+# What the README's build writes into web/.
+web/shelloe.wasm
+web/vendor
+web/wasm_exec.js

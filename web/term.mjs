@@ -7,11 +7,23 @@ import { UnicodeGraphemesAddon } from "./vendor/addon-unicode-graphemes.mjs";
 import { WebLinksAddon } from "./vendor/addon-web-links.mjs";
 import { resolveLink } from "./links.mjs";
 
+/** @import { IBufferCell, IBufferCellPosition, IBufferRange, ILink, ILinkProvider } from "./vendor/xterm.mjs" */
+
+/**
+ * A web address on the screen, or a hyperlink (OSC 8), which has a urlId.
+ * @typedef {{ text: string, range: IBufferRange, urlId?: number | undefined }} Link
+ */
+
 const systemFonts = 'ui-monospace, Menlo, Consolas, "DejaVu Sans Mono", monospace';
 
 // The add-on copies only for the selection "c". tmux sends "", the terminal's
 // default, and a browser has one clipboard, for that and for lists like "pc".
 class BrowserClipboard extends BrowserClipboardProvider {
+  /**
+   * @override
+   * @param {string} selection
+   * @param {string} text
+   */
   async writeText(selection, text) {
     if (selection === "" || selection.includes("c")) {
       await navigator.clipboard.writeText(text);
@@ -19,6 +31,10 @@ class BrowserClipboard extends BrowserClipboardProvider {
   }
 }
 
+/**
+ * @param {Link} a
+ * @param {Link} b
+ */
 function sameLink(a, b) {
   // The rows a hyperlink wraps over share its id. One drawn again gets a new
   // id, and is the same link if its address and place are.
@@ -34,14 +50,24 @@ function sameLink(a, b) {
   );
 }
 
-// listenForLinkClicks calls onLink with the URI of the link under the pointer,
-// a hyperlink or a web address, when the primary button clicks it with Shift
-// held. webLinks is the web-links add-on's link provider.
+/**
+ * listenForLinkClicks calls onLink with the URI of the link under the pointer,
+ * a hyperlink or a web address, when the primary button clicks it with Shift
+ * held. webLinks is the web-links add-on's link provider.
+ * @param {HTMLElement} element
+ * @param {Terminal} terminal
+ * @param {ILinkProvider} webLinks
+ * @param {(uri: string) => void} onLink
+ */
 function listenForLinkClicks(element, terminal, webLinks, onLink) {
+  /** @type {Link | null} */
   let pressed = null;
 
+  /** @param {MouseEvent} event */
   function cellAt(event) {
-    const rect = terminal.element.querySelector(".xterm-screen").getBoundingClientRect();
+    const rect = /** @type {HTMLElement} */ (
+      /** @type {HTMLElement} */ (terminal.element).querySelector(".xterm-screen")
+    ).getBoundingClientRect();
     const x = event.clientX - rect.left;
     const y = event.clientY - rect.top;
     if (x < 0 || x > rect.width || y < 0 || y > rect.height) {
@@ -54,6 +80,10 @@ function listenForLinkClicks(element, terminal, webLinks, onLink) {
     return { x: column, y: terminal.buffer.active.viewportY + row };
   }
 
+  /**
+   * @param {IBufferRange} range
+   * @param {IBufferCellPosition} cell
+   */
   function rangeContains(range, cell) {
     let end = range.end;
     // The add-on ends a link that ends in a row's last column at column 0 of
@@ -66,15 +96,22 @@ function listenForLinkClicks(element, terminal, webLinks, onLink) {
     return fromStart && toEnd;
   }
 
-  // hyperlinkAt returns the hyperlink (OSC 8) that the cell holds, with its
-  // range on the cell's row, or null. xterm.js has no public way to read it, so
-  // this uses its internals. Its own finder misses a one-character label at
-  // the end of a line.
+  /**
+   * hyperlinkAt returns the hyperlink (OSC 8) that the cell holds, with its
+   * range on the cell's row, or null. xterm.js has no public way to read it, so
+   * this uses its internals. Its own finder misses a one-character label at
+   * the end of a line.
+   * @param {IBufferCellPosition} cell
+   * @returns {Link | null}
+   */
   function hyperlinkAt(cell) {
     const line = terminal.buffer.active.getLine(cell.y - 1);
-    const urlIdAt = (x) => line.getCell(x - 1)?.extended.urlId;
+    /** @param {number} x */
+    const urlIdAt = (x) =>
+      /** @type {(IBufferCell & XtermCellInternals) | undefined} */ (line?.getCell(x - 1))?.extended.urlId;
     const urlId = urlIdAt(cell.x);
-    const uri = terminal._core._oscLinkService.getLinkData(urlId)?.uri;
+    const { _core } = /** @type {Terminal & XtermInternals} */ (terminal);
+    const uri = _core._oscLinkService.getLinkData(urlId)?.uri;
     // One that would open nothing, such as file:, mustn't hide a web address
     // in its label.
     if (uri === undefined || resolveLink(uri) === null) {
@@ -91,7 +128,12 @@ function listenForLinkClicks(element, terminal, webLinks, onLink) {
     return { text: uri, urlId, range: { start: { x: start, y: cell.y }, end: { x: end, y: cell.y } } };
   }
 
+  /**
+   * @param {IBufferCellPosition} cell
+   * @returns {Link | null}
+   */
   function webLinkAt(cell) {
+    /** @type {ILink[]} */
     let links = [];
     webLinks.provideLinks(cell.y, (provided) => {
       links = provided ?? [];
@@ -99,10 +141,12 @@ function listenForLinkClicks(element, terminal, webLinks, onLink) {
     return links.find((link) => rangeContains(link.range, cell)) ?? null;
   }
 
+  /** @param {IBufferCellPosition | null} cell */
   function linkAt(cell) {
     return cell === null ? null : (hyperlinkAt(cell) ?? webLinkAt(cell));
   }
 
+  /** @param {MouseEvent} event */
   function press(event) {
     pressed = null;
     if (event.button !== 0 || !event.shiftKey) {
@@ -116,6 +160,7 @@ function listenForLinkClicks(element, terminal, webLinks, onLink) {
     }
   }
 
+  /** @param {MouseEvent} event */
   function release(event) {
     if (pressed === null) {
       return;
@@ -135,6 +180,13 @@ function listenForLinkClicks(element, terminal, webLinks, onLink) {
   element.addEventListener("mouseup", release, { capture: true });
 }
 
+/**
+ * openTerminal opens a terminal in element, in fontFamily or else in the
+ * system's font. onLink gets the URI of each web link that's clicked.
+ * @param {HTMLElement} element
+ * @param {string | undefined} fontFamily
+ * @param {(uri: string) => void} onLink
+ */
 export function openTerminal(element, fontFamily, onLink) {
   const terminal = new Terminal({
     allowProposedApi: true,
@@ -154,6 +206,7 @@ export function openTerminal(element, fontFamily, onLink) {
   // The add-on keeps its link finder to itself, and the page asks it at each
   // click for the links shown then: xterm.js keeps a row's links until the
   // pointer moves to another row.
+  /** @type {ILinkProvider | undefined} */
   let webLinks;
   const registerLinkProvider = terminal.registerLinkProvider;
   terminal.registerLinkProvider = (provider) => {
@@ -161,8 +214,8 @@ export function openTerminal(element, fontFamily, onLink) {
     return registerLinkProvider.call(terminal, provider);
   };
   terminal.loadAddon(new WebLinksAddon(activate));
-  delete terminal.registerLinkProvider;
-  listenForLinkClicks(element, terminal, webLinks, onLink);
+  delete (/** @type {Partial<Terminal>} */ (terminal).registerLinkProvider);
+  listenForLinkClicks(element, terminal, /** @type {ILinkProvider} */ (webLinks), onLink);
 
   terminal.open(element);
   fit.fit();
@@ -176,13 +229,19 @@ export function openTerminal(element, fontFamily, onLink) {
     get rows() {
       return terminal.rows;
     },
+    /**
+     * @param {Uint8Array} bytes
+     * @param {() => void} done
+     */
     write(bytes, done) {
       terminal.write(bytes, done);
     },
+    /** @param {(bytes: Uint8Array) => void} callback */
     onInput(callback) {
       terminal.onData((data) => callback(encoder.encode(data)));
       terminal.onBinary((data) => callback(Uint8Array.from(data, (char) => char.charCodeAt(0))));
     },
+    /** @param {(cols: number, rows: number) => void} callback */
     onResize(callback) {
       terminal.onResize(({ cols, rows }) => callback(cols, rows));
     },

@@ -7,6 +7,9 @@
       "package/lib/xterm.mjs": "xterm.mjs",
       "package/css/xterm.css": "xterm.css",
       "package/LICENSE": "xterm.LICENSE"
+    },
+    "types": {
+      "package/typings/xterm.d.ts": "xterm.d.ts"
     }
   },
   {
@@ -16,6 +19,9 @@
     "files": {
       "package/lib/addon-fit.mjs": "addon-fit.mjs",
       "package/LICENSE": "addon-fit.LICENSE"
+    },
+    "types": {
+      "package/typings/addon-fit.d.ts": "addon-fit.d.ts"
     }
   },
   {
@@ -25,6 +31,9 @@
     "files": {
       "package/lib/addon-clipboard.mjs": "addon-clipboard.mjs",
       "package/LICENSE": "addon-clipboard.LICENSE"
+    },
+    "types": {
+      "package/typings/addon-clipboard.d.ts": "addon-clipboard.d.ts"
     }
   },
   {
@@ -34,6 +43,9 @@
     "files": {
       "package/lib/addon-unicode-graphemes.mjs": "addon-unicode-graphemes.mjs",
       "package/LICENSE": "addon-unicode-graphemes.LICENSE"
+    },
+    "types": {
+      "package/typings/addon-unicode-graphemes.d.ts": "addon-unicode-graphemes.d.ts"
     }
   },
   {
@@ -43,6 +55,9 @@
     "files": {
       "package/lib/addon-web-links.mjs": "addon-web-links.mjs",
       "package/LICENSE": "addon-web-links.LICENSE"
+    },
+    "types": {
+      "package/typings/addon-web-links.d.ts": "addon-web-links.d.ts"
     }
   },
   {

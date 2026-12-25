@@ -1,0 +1,226 @@
+#!/usr/bin/env bash
+# Runs and checks shelloe, in a container. AGENTS.md says how to use it.
+set -euo pipefail
+
+usage() {
+  cat <<'END'
+Usage: ./dev <command>
+
+  up             Start this checkout's development copy, or restart it with the
+                 changed code, and print the page's address. A fake security
+                 key signs in, once you click its "touch" control; with
+                 ?touch=auto after the address, it touches by itself.
+  reset          The same, with the shell's home as it was at first.
+  down           Stop the copy, and remove everything it made.
+  check [part]   Run every check, or one part: go, web, e2e, acceptance, setup.
+  test <args>    Run go test with these arguments, such as -run TestName ./e2e.
+END
+}
+
+say() { printf '%s\n' "$@" >&2; }
+
+die() {
+  say "$@"
+  exit 1
+}
+
+# The path with its symlinks resolved, which names this checkout.
+checkout=$(cd "$(dirname "$0")" && pwd -P)
+cd "$checkout"
+label=shelloe.checkout=$checkout
+# The copy's container, and the volume that holds the shell's home.
+copy=shelloe-$(printf %s "$checkout" | cksum | cut -d ' ' -f 1)
+# What this run of ./dev starts for itself.
+run=shelloe-run-$$-$RANDOM
+work=
+
+need_docker() {
+  command -v docker >/dev/null || die "./dev needs Docker, and there's no docker command. Install Docker, then try again."
+  docker version >/dev/null 2>&1 || die "./dev needs Docker, and it isn't running. Start it, then try again. It said:" \
+    "$(docker version 2>&1 >/dev/null)"
+  work=$(mktemp -d "${TMPDIR:-/tmp}/shelloe.XXXXXX")
+  trap clean_up EXIT
+  trap 'exit 130' INT TERM
+}
+
+clean_up() {
+  local containers
+  containers=$(docker ps --all --quiet --filter "label=shelloe.run=$run")
+  [[ -z $containers ]] || docker rm --force $containers >/dev/null
+  rm -rf "$work"
+}
+
+# build <stage> <name> builds a stage of devcopy/Dockerfile, and prints the image's ID.
+build() {
+  if ! docker build --progress plain --target "$1" --iidfile "$work/$2.id" --file devcopy/Dockerfile . >"$work/$2.log" 2>&1; then
+    cat "$work/$2.log" >&2
+    say "" "Building the container failed; the error is above."
+    return 1
+  fi
+  cat "$work/$2.id"
+}
+
+# prune removes the images of earlier code. They have no names, and Docker
+# keeps what they were built from, so building one again is quick. Docker
+# refuses while another prune runs, such as another checkout's. The next
+# ./dev removes what this one leaves, so that's no failure.
+prune() {
+  docker image prune --force --filter label=shelloe.image --filter until=24h >/dev/null 2>&1 || true
+}
+
+# up [--reset]
+up() {
+  local image address port
+  say "Building… The first time takes a few minutes."
+  image=$(build copy copy)
+
+  # The copy's address, if it's been up before: devcopy keeps it here.
+  address=$(docker cp "$copy:/tmp/devcopy/origin" - 2>/dev/null | tar -xOf - 2>/dev/null) || address=
+  port=${address##*:}
+  docker rm --force "$copy" >/dev/null 2>&1 || true
+  if [[ ${1-} == --reset ]]; then
+    docker volume rm --force "$copy" >/dev/null
+  fi
+  # A new volume starts with what the image has in the home.
+  docker volume create --label "$label" "$copy" >/dev/null
+  docker run --detach --init --name "$copy" --hostname shelloe --label "$label" \
+    --publish "127.0.0.1:$port:8080" --volume "$copy:/home/dev" "$image" >/dev/null
+  port=$(docker port "$copy" 8080/tcp)
+  address=http://localhost:${port##*:}
+  if ! docker exec "$copy" /opt/shelloe/bin/devcopy start "$address"; then
+    say "" "shelloe didn't start. Its log:"
+    docker logs "$copy" >&2
+    exit 1
+  fi
+  prune
+  say "Its log: docker logs $copy"
+  echo "$address/"
+}
+
+down() {
+  local containers volumes
+  containers=$(docker ps --all --quiet --filter "label=$label")
+  [[ -z $containers ]] || docker rm --force $containers >/dev/null
+  volumes=$(docker volume ls --quiet --filter "label=$label")
+  [[ -z $volumes ]] || docker volume rm --force $volumes >/dev/null
+}
+
+# in_container <stage> <name> <command>... runs a command in a new container
+# of the stage, and copies the pictures it leaves into check-results/<name>.
+in_container() {
+  local stage=$1 name=$2 image status=0
+  shift 2
+  image=$(build "$stage" "$name") || return
+  # Go's caches are safe for several containers at once.
+  docker run --init --name "$run-$name" --label "shelloe.run=$run" --volume shelloe-cache:/cache "$image" "$@" || status=$?
+  mkdir -p "check-results/$name"
+  docker cp --quiet "$run-$name:/results/." "check-results/$name" || status=1
+  rmdir "check-results/$name" 2>/dev/null || true
+  return "$status"
+}
+
+check_part() {
+  case $1 in
+    go | web) in_container source "$1" scripts/check "$1" ;;
+    e2e | acceptance) in_container tests "$1" scripts/check "$1" ;;
+    setup)
+      local status=0
+      in_container source setup scripts/check setup || status=1
+      echo "--- scripts/test-dev, on this machine"
+      scripts/test-dev || status=1
+      return "$status"
+      ;;
+  esac
+}
+
+# start_part <part> starts a part in the background, which leaves its status and its time in $work.
+start_part() {
+  rm -rf "check-results/$1" "check-results/$1.log"
+  (
+    status=0
+    started=$SECONDS
+    check_part "$1" >"check-results/$1.log" 2>&1 || status=$?
+    echo "$((SECONDS - started)) s" >"$work/$1.time"
+    exit "$status"
+  ) &
+}
+
+# report_part <part> <pid> waits for a part, and says how it went.
+report_part() {
+  if wait "$2"; then
+    echo "$1: ok ($(cat "$work/$1.time"))"
+  else
+    failed+=("$1")
+    printf '\n===== %s: FAILED (%s)\n' "$1" "$(cat "$work/$1.time")"
+    cat "check-results/$1.log"
+    printf '===== end of %s\n\n' "$1"
+  fi
+}
+
+check() {
+  local parts=(go web e2e acceptance setup) pids=() cores part i
+  failed=()
+  if [[ $# -gt 0 ]]; then
+    [[ $# -eq 1 && " ${parts[*]} " == *" $1 "* ]] || die "Usage: ./dev check [go|web|e2e|acceptance|setup]"
+    parts=("$1")
+  fi
+
+  say "Checking: ${parts[*]}"
+  mkdir -p check-results
+  cores=$(docker info --format '{{.NCPU}}')
+  if [[ $cores -ge 8 ]]; then
+    for part in "${parts[@]}"; do
+      start_part "$part"
+      pids+=($!)
+    done
+    for i in "${!parts[@]}"; do
+      report_part "${parts[i]}" "${pids[i]}"
+    done
+  else
+    # Some browser tests check how long the page takes, so a slow machine does one part at a time.
+    for part in "${parts[@]}"; do
+      start_part "$part"
+      report_part "$part" $!
+    done
+  fi
+  prune
+  if [[ ${#failed[@]} -gt 0 ]]; then
+    echo "Failed: ${failed[*]}. The logs, and pictures of the page, are in check-results/."
+    echo "To run a part again:"
+    printf '  ./dev check %s\n' "${failed[@]}"
+    return 1
+  fi
+}
+
+command=${1-}
+[[ $# -eq 0 ]] || shift
+case $command in
+  up | reset | down) [[ $# -eq 0 ]] || die "./dev $command takes no arguments." ;;
+esac
+case $command in
+  up)
+    need_docker
+    up
+    ;;
+  reset)
+    need_docker
+    up --reset
+    ;;
+  down)
+    need_docker
+    down
+    ;;
+  check)
+    need_docker
+    check "$@"
+    ;;
+  test)
+    need_docker
+    in_container tests test go test -count=1 "$@"
+    ;;
+  help | --help | -h) usage ;;
+  *)
+    usage >&2
+    exit 2
+    ;;
+esac

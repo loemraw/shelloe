@@ -18,3 +18,5 @@ jobs:
         run: git ls-files -z '*.nix' | xargs -0 nix shell --inputs-from . nixpkgs#nixfmt -c nixfmt --check
       - name: Build and test
         run: nix build -L
+      - name: Check that the fake security key isn't in the package's page
+        run: scripts/check-shipped-page result/share/shelloe/web

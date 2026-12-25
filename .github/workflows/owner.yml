@@ -1,0 +1,48 @@
+name: owner
+
+# pull_request_target runs the main branch's copy of this workflow, so a PR
+# can't pass by changing it. Nothing from the PR may run here: the token can
+# change PRs.
+on:
+  pull_request_target:
+    types: [opened, reopened, synchronize, edited, labeled, unlabeled]
+
+permissions:
+  contents: read
+  pull-requests: write # to take the label off after a push
+
+# Each run asks GitHub how things are now, so for one commit the last run is
+# right. Runs for other commits go on, or a late one could cancel the newest.
+concurrency:
+  group: owner-${{ github.event.pull_request.number }}-${{ github.event.pull_request.head.sha }}
+  cancel-in-progress: true
+
+jobs:
+  owner:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Fetch the PR's commits, to read
+        run: git fetch origin "refs/pull/$NUMBER/head"
+        env:
+          NUMBER: ${{ github.event.pull_request.number }}
+      - name: See if the owner approved these commits
+        id: approval
+        run: echo "approved=$(scripts/check-approval)" >>"$GITHUB_OUTPUT"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          NUMBER: ${{ github.event.pull_request.number }}
+          HEAD_REPO: ${{ github.event.pull_request.head.repo.full_name }}
+          HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+      - name: Check that the owner approved what only the owner decides
+        run: scripts/check-owner "$BASE" "$HEAD"
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+          OWNER_APPROVED: ${{ steps.approval.outputs.approved }}

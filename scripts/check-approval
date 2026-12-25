@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Prints true if the owner's approval covers the PR's last commit, or else
+# false. The label owner-approved covers what was pushed before it was added,
+# so if there was a push since, this also takes the label off.
+#
+# Needs GitHub's gh, and REPO, NUMBER, HEAD_REPO, HEAD_REF and HEAD from the
+# workflow. It asks GitHub instead of trusting the event that started the
+# workflow: runs can overlap, or start late, and all of them must agree.
+set -euo pipefail
+
+label=owner-approved
+
+last=$(gh api --paginate "repos/$REPO/issues/$NUMBER/events?per_page=100" \
+  --jq ".[] | select(.label.name == \"$label\") | .event + \" \" + .created_at" | tail -n 1)
+if [[ $last != "labeled "* ]]; then
+  echo false
+  exit
+fi
+added=${last#labeled }
+
+# GitHub's own time of the branch's last push, once that's the push of HEAD.
+# The commit's dates can say anything.
+pushed=
+for wait in 0 5 10 20; do
+  sleep "$wait"
+  pushed=$(gh api --method GET "repos/$HEAD_REPO/activity" -f "ref=refs/heads/$HEAD_REF" -F per_page=1 \
+    --jq ".[] | select(.after == \"$HEAD\") | .timestamp")
+  [[ -z $pushed ]] || break
+done
+if [[ -z $pushed ]]; then
+  echo "GitHub doesn't say when $HEAD was pushed, so it can't be approved yet. Run this check again." >&2
+  exit 1
+fi
+
+# Both are in UTC, to the second, so they sort as text.
+if [[ $added > $pushed ]]; then
+  echo true
+  exit
+fi
+echo "The label $label was added at $added, and the last push was at $pushed. Taking the label off." >&2
+gh api --method DELETE "repos/$REPO/issues/$NUMBER/labels/$label" >/dev/null ||
+  echo "Couldn't take it off. It doesn't count all the same." >&2
+echo false

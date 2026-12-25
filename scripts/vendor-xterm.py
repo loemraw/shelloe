@@ -2,12 +2,16 @@
 """Vendor xterm.js and its add-ons into web/vendor/.
 
 The pins are in vendor-xterm.json, next to this script: each npm package's
-version, its tarball's sha512 integrity, and the files to take from it.
+version, its tarball's sha512 integrity, the files to take from it, and its
+TypeScript declarations.
 
 Downloads the pinned npm tarballs, checks each against its pinned integrity,
 and writes the listed files unmodified into web/vendor/. Anything else in
 web/vendor/ is deleted. Nothing is written if a download fails
 verification or a listed file is missing from its tarball.
+
+With --types, writes the declarations too, for checking the types of the
+page's JavaScript. The page itself doesn't use them.
 
 To move to a new version, change the version and the integrity in the pins.
 The integrity is the registry's dist.integrity:
@@ -47,10 +51,10 @@ def fetch_verified(pin):
     return data
 
 
-def read_members(pin, data):
+def read_members(pin, files, data):
     contents = {}
     with tarfile.open(fileobj=io.BytesIO(data), mode="r:gz") as tar:
-        for member_path, out_name in pin["files"].items():
+        for member_path, out_name in files.items():
             try:
                 member = tar.extractfile(member_path)
             except KeyError:
@@ -62,9 +66,18 @@ def read_members(pin, data):
 
 
 def main():
+    with_types = "--types" in sys.argv[1:]
     outputs = {}
     for pin in PINS:
-        outputs.update(read_members(pin, fetch_verified(pin)))
+        data = fetch_verified(pin)
+        outputs.update(read_members(pin, pin["files"], data))
+        if with_types and "types" in pin:
+            types = read_members(pin, pin["types"], data)
+            outputs.update(types)
+            # The declarations name the package. This gives them to the file the page imports.
+            for name in types:
+                shim = name.removesuffix(".d.ts") + ".d.mts"
+                outputs[shim] = f'export * from "{pin["name"]}";\n'.encode()
 
     VENDOR_DIR.mkdir(parents=True, exist_ok=True)
     for out_name, content in sorted(outputs.items()):

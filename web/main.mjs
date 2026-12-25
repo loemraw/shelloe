@@ -7,16 +7,20 @@ const fontDeadline = 1000;
 // The fingerprint of the key that last logged in is stored under this name, so that the next login tries it first.
 const keyStorageName = "shelloe.key";
 
-const element = document.getElementById("terminal");
-const overlay = document.getElementById("overlay");
-const message = document.getElementById("message");
-const reconnect = document.getElementById("reconnect");
+const element = /** @type {HTMLElement} */ (document.getElementById("terminal"));
+const overlay = /** @type {HTMLElement} */ (document.getElementById("overlay"));
+const message = /** @type {HTMLElement} */ (document.getElementById("message"));
+const reconnect = /** @type {HTMLElement} */ (document.getElementById("reconnect"));
 
+/** @type {ReturnType<typeof openTerminal>} */
 let terminal;
+/** @type {PageConfig | undefined} */
 let config;
+/** @type {Session | undefined} */
 let session;
 let connectedBefore = false;
 
+/** @param {string} text */
 function show(text, withButton = false) {
   message.textContent = text;
   reconnect.hidden = !withButton;
@@ -30,6 +34,10 @@ function hide() {
   overlay.hidden = true;
 }
 
+/**
+ * @param {SessionState} state
+ * @param {string} text
+ */
 function status(state, text) {
   switch (state) {
     case "signing-in":
@@ -61,7 +69,10 @@ function storedKey() {
   }
 }
 
-// storeKey stores the fingerprint of the key that logged in, unless storage is unavailable.
+/**
+ * storeKey stores the fingerprint of the key that logged in, unless storage is unavailable.
+ * @param {string} fingerprint
+ */
 function storeKey(fingerprint) {
   try {
     localStorage.setItem(keyStorageName, fingerprint);
@@ -75,7 +86,7 @@ function connect() {
   connectedBefore = true;
   session = shelloe.connect({
     url: new URL("ws", location.href).href,
-    config,
+    config: /** @type {PageConfig} */ (config),
     cols: terminal.cols,
     rows: terminal.rows,
     write: (bytes, done) => terminal.write(bytes, done),
@@ -90,17 +101,23 @@ reconnect.addEventListener("click", () => {
   connect();
 });
 
-// loadFont starts loading the faces that config.json lists, and returns a
-// promise of them, which rejects if one fails to load.
+/**
+ * loadFont starts loading the faces that config.json lists, and returns a
+ * promise of them, which rejects if one fails to load.
+ * @param {FontFile[]} faces
+ */
 function loadFont(faces = []) {
   return Promise.all(
     faces.map(({ url, weight, style }) => new FontFace("shelloe", `url(${url})`, { weight, style }).load()),
   );
 }
 
-// fontInTime waits for the font until fontDeadline at the latest. If every
-// face has loaded by then, it adds them to the document and returns their
-// family; otherwise it returns undefined.
+/**
+ * fontInTime waits for the font until fontDeadline at the latest. If every
+ * face has loaded by then, it adds them to the document and returns their
+ * family; otherwise it returns undefined.
+ * @param {Promise<{ faces?: FontFace[], error?: unknown }>} fontLoaded
+ */
 async function fontInTime(fontLoaded) {
   const wait = fontDeadline - performance.now();
   const late = wait <= 0 ? Promise.resolve({}) : new Promise((resolve) => setTimeout(() => resolve({}), wait));
@@ -118,15 +135,22 @@ async function fontInTime(fontLoaded) {
   return "shelloe";
 }
 
-// load starts the client, which sets globalThis.shelloe, and returns the
-// config and the font family to draw the terminal in, undefined for the
-// system's.
+/**
+ * load starts the client, which sets globalThis.shelloe, and returns the
+ * config and the font family to draw the terminal in, undefined for the
+ * system's.
+ * @returns {Promise<[PageConfig, string | undefined]>}
+ */
 async function load() {
   const go = new Go();
+  /** @type {Promise<PageConfig>} */
   const configLoaded = fetch("config.json").then((response) => response.json());
   const fontLoaded = configLoaded
     .then((config) => loadFont(config.font))
-    .then((faces) => ({ faces }), (error) => ({ error }));
+    .then(
+      (faces) => ({ faces }),
+      (error) => ({ error }),
+    );
   const [{ instance }, config] = await Promise.all([
     WebAssembly.instantiateStreaming(fetch("shelloe.wasm"), go.importObject),
     configLoaded,
@@ -136,6 +160,7 @@ async function load() {
   return [config, await fontInTime(fontLoaded)];
 }
 
+/** @type {string | undefined} */
 let fontFamily;
 try {
   [config, fontFamily] = await load();

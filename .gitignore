@@ -1,4 +1,6 @@
 .claude/
+check-results/
+node_modules/
 web/shelloe.wasm
 web/wasm_exec.js
 web/vendor/

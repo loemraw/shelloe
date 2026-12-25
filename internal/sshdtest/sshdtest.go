@@ -1,4 +1,4 @@
-// Package sshdtest runs OpenSSH's sshd for tests.
+// Package sshdtest runs OpenSSH's sshd for tests, and configures it for the development copy.
 package sshdtest
 
 import (
@@ -11,7 +11,9 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,44 +39,12 @@ func Start(t *testing.T, authorizedKeys []byte) *Server {
 	}
 	dir := t.TempDir()
 
-	hostPublicKey, hostPrivateKey, err := ed25519.GenerateKey(rand.Reader)
+	server := &Server{Addr: FreeAddress(t), log: new(lockedBuffer)}
+	configPath, hostKey, err := Configure(dir, server.Addr, authorizedKeys)
 	if err != nil {
 		t.Fatal(err)
 	}
-	hostKey, err := ssh.NewPublicKey(hostPublicKey)
-	if err != nil {
-		t.Fatal(err)
-	}
-	hostKeyPEM, err := ssh.MarshalPrivateKey(hostPrivateKey, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	hostKeyPath := filepath.Join(dir, "ssh_host_ed25519_key")
-	if err := os.WriteFile(hostKeyPath, pem.EncodeToMemory(hostKeyPEM), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	authorizedKeysPath := filepath.Join(dir, "authorized_keys")
-	if err := os.WriteFile(authorizedKeysPath, authorizedKeys, 0o600); err != nil {
-		t.Fatal(err)
-	}
-
-	server := &Server{Addr: freeAddress(t), HostKey: hostKey, log: new(lockedBuffer)}
-	config := fmt.Sprintf(`ListenAddress %s
-HostKey %s
-AuthorizedKeysFile %s
-PidFile none
-StrictModes no
-LogLevel DEBUG1
-PasswordAuthentication no
-KbdInteractiveAuthentication no
-PubkeyAcceptedAlgorithms +webauthn-sk-ecdsa-sha2-nistp256@openssh.com
-PubkeyAuthOptions verify-required
-HostKeyAlgorithms ssh-ed25519
-`, server.Addr, hostKeyPath, authorizedKeysPath)
-	configPath := filepath.Join(dir, "sshd_config")
-	if err := os.WriteFile(configPath, []byte(config), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	server.HostKey = hostKey
 
 	cmd := exec.Command(sshd, "-D", "-e", "-f", configPath)
 	cmd.Stdout = server.log
@@ -91,7 +61,7 @@ HostKeyAlgorithms ssh-ed25519
 		close(exited)
 	}()
 	t.Cleanup(func() {
-		cmd.Process.Kill()
+		_ = cmd.Process.Kill() // an error means sshd has exited
 		<-exited
 		t.Logf("sshd log:\n%s", server.log.String())
 	})
@@ -114,18 +84,72 @@ HostKeyAlgorithms ssh-ed25519
 	}
 }
 
+// Configure writes into dir the files for an sshd on address that lets in
+// authorizedKeys: a new host key, authorized_keys and sshd_config. It returns
+// sshd_config's path and the host key.
+func Configure(dir, address string, authorizedKeys []byte) (configPath string, hostKey ssh.PublicKey, err error) {
+	hostPublicKey, hostPrivateKey, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		return "", nil, err
+	}
+	hostKey, err = ssh.NewPublicKey(hostPublicKey)
+	if err != nil {
+		return "", nil, err
+	}
+	hostKeyPEM, err := ssh.MarshalPrivateKey(hostPrivateKey, "")
+	if err != nil {
+		return "", nil, err
+	}
+	hostKeyPath := filepath.Join(dir, "ssh_host_ed25519_key")
+	if err := os.WriteFile(hostKeyPath, pem.EncodeToMemory(hostKeyPEM), 0o600); err != nil {
+		return "", nil, err
+	}
+	authorizedKeysPath := filepath.Join(dir, "authorized_keys")
+	if err := os.WriteFile(authorizedKeysPath, authorizedKeys, 0o600); err != nil {
+		return "", nil, err
+	}
+
+	config := fmt.Sprintf(`ListenAddress %s
+HostKey %s
+AuthorizedKeysFile %s
+PidFile none
+StrictModes no
+LogLevel DEBUG1
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAcceptedAlgorithms +webauthn-sk-ecdsa-sha2-nistp256@openssh.com
+PubkeyAuthOptions verify-required
+HostKeyAlgorithms ssh-ed25519
+`, address, hostKeyPath, authorizedKeysPath)
+	configPath = filepath.Join(dir, "sshd_config")
+	return configPath, hostKey, os.WriteFile(configPath, []byte(config), 0o600)
+}
+
 // Log returns what sshd has logged so far.
 func (s *Server) Log() string { return s.log.String() }
 
-// freeAddress returns a 127.0.0.1 address whose port nothing listens on.
-func freeAddress(t *testing.T) string {
+var addresses atomic.Int32 // how many FreeAddress has tried
+
+// FreeAddress returns an address that nothing listens on and no other test in
+// this process gets. Its port is below those that the system gives to outgoing
+// connections, one of which could take it before the test's server does.
+func FreeAddress(t *testing.T) string {
 	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
+	for range 100 {
+		// Starts at the process ID, so that tests in another process get other ports.
+		port := 10_000 + (os.Getpid()*100+int(addresses.Add(1)))%20_000
+		address := net.JoinHostPort("127.0.0.1", strconv.Itoa(port))
+		listener, err := net.Listen("tcp", address)
+		if err != nil {
+			continue
+		}
+		if err := listener.Close(); err != nil {
+			t.Fatal(err)
+		}
+		return address
 	}
-	defer listener.Close()
-	return listener.Addr().String()
+	t.Fatal("found no free port")
+	return ""
 }
 
 // lockedBuffer is a bytes.Buffer that sshd's output can go to while a test reads it.

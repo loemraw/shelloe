@@ -100,7 +100,7 @@ func (h *handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	copyAndClose := func(dst io.Writer, src io.Reader) {
 		defer wg.Done()
-		io.Copy(dst, src) // an error just means the other side went away
+		_, _ = io.Copy(dst, src) // an error just means the other side went away
 		closeBoth()
 	}
 	wg.Add(2)
