@@ -18,12 +18,13 @@ if [[ $last != "labeled "* ]]; then
 fi
 added=${last#labeled }
 
-# GitHub's own time of the push. The commit's dates can say anything.
+# GitHub's own time of the branch's last push, once that's the push of HEAD.
+# The commit's dates can say anything.
 pushed=
 for wait in 0 5 10 20; do
   sleep "$wait"
-  pushed=$(gh api --method GET "repos/$HEAD_REPO/activity" -f "ref=refs/heads/$HEAD_REF" -F per_page=100 \
-    --jq "[.[] | select(.after == \"$HEAD\") | .timestamp] | max // empty")
+  pushed=$(gh api --method GET "repos/$HEAD_REPO/activity" -f "ref=refs/heads/$HEAD_REF" -F per_page=1 \
+    --jq ".[] | select(.after == \"$HEAD\") | .timestamp")
   [[ -z $pushed ]] || break
 done
 if [[ -z $pushed ]]; then
