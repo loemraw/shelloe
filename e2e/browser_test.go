@@ -1745,6 +1745,36 @@ func TestPageOpensTheHyperlinkTheScreenShowsUnderAStillPointer(t *testing.T) {
 	}
 }
 
+func TestPageOpensAHyperlinkRedrawnDuringTheClickOnlyAtTheSameAddress(t *testing.T) {
+	const address = "https://example.com/pressed"
+	tests := []struct {
+		name    string
+		redrawn string // the address
+		want    [][]string
+	}{
+		{"the same address", address, [][]string{{address, "_blank", "noopener,noreferrer"}}},
+		{"another address", "https://example.com/another", nil},
+	}
+	for _, test := range tests {
+		t.Run(test.name, func(t *testing.T) {
+			p, s := openPageWithOutput(t, pageOptions{initScript: recordOpens}, clearScreen+hyperlink(address, "the-label"), "the-label")
+
+			x, y := p.pointAt(0, 5)
+			p.pressMouse(x, y, input.MouseButtonLeft, chromedp.ModifierShift)
+			// Without an id=, xterm.js takes it for a new hyperlink, whatever its address.
+			p.writeAndWait(s, clearScreen+hyperlink(test.redrawn, "the-label")+"\r\nredrawn", "redrawn")
+			x, y = p.charCenter(0, 7)
+			p.dragMouse(x, y, chromedp.ModifierShift)
+			p.releaseMouse(x, y, input.MouseButtonLeft, chromedp.ModifierShift)
+
+			p.typeMarker(s, "after-the-click")
+			if got := p.waitForOpened(len(test.want)); !slices.EqualFunc(got, test.want, slices.Equal) {
+				t.Errorf("the page opened %q, want %q", got, test.want)
+			}
+		})
+	}
+}
+
 func TestPageShowsEverythingAFloodOfOutputSends(t *testing.T) {
 	key := newKey(t)
 	server := startFakeServer(t)
